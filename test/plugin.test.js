@@ -344,6 +344,21 @@ test('the bundle route serves a JSON attachment with no user paths', async () =>
   await io.temp.cleanup()
 })
 
+test('the incident report route refuses politely when no crash data exists', async () => {
+  const io = await startPlugin()
+  const route = io.routes.get('/api/memory-watchdog.report')
+  assert.ok(route)
+  assert.deepEqual(route.methods, ['GET'])
+  const response = await route.fetch(new Request('http://x/api/memory-watchdog.report'))
+  assert.equal(response.status, 409)
+  const body = await response.json()
+  assert.equal(body.ok, false)
+  assert.equal(body.code, 'not-scanned')
+  assert.match(response.headers.get('cache-control'), /no-store/)
+  await io.effects[0].disposer()
+  await io.temp.cleanup()
+})
+
 test('the snapshot diff route reports when two snapshots are missing', async () => {
   const io = await startPlugin()
   const route = io.routes.get('/api/memory-watchdog.snapshot-diff')
@@ -415,6 +430,7 @@ test('dispose unregisters the routes, stops the collector and detaches the liste
     '/api/memory-watchdog.plugins-export',
     '/api/memory-watchdog.plugins-sample',
     '/api/memory-watchdog.renderer',
+    '/api/memory-watchdog.report',
     '/api/memory-watchdog.resume',
     '/api/memory-watchdog.snapshot',
     '/api/memory-watchdog.snapshot-diff',

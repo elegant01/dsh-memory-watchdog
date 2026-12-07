@@ -108,8 +108,15 @@ function Get-PerformanceInfo {
   return [ordered]@{
     commitUsed = [int64]$info.CommitTotal.ToInt64() * $pageSize
     commitLimit = [int64]$info.CommitLimit.ToInt64() * $pageSize
+    commitPeak = [int64]$info.CommitPeak.ToInt64() * $pageSize
     physicalTotal = [int64]$info.PhysicalTotal.ToInt64() * $pageSize
     physicalAvailable = [int64]$info.PhysicalAvailable.ToInt64() * $pageSize
+    systemCache = [int64]$info.SystemCache.ToInt64() * $pageSize
+    kernelTotal = [int64]$info.KernelTotal.ToInt64() * $pageSize
+    kernelPaged = [int64]$info.KernelPaged.ToInt64() * $pageSize
+    kernelNonpaged = [int64]$info.KernelNonpaged.ToInt64() * $pageSize
+    handleCount = [int]$info.HandleCount
+    threadCount = [int]$info.ThreadCount
     processCount = [int]$info.ProcessCount
   }
 }
@@ -211,6 +218,7 @@ $topLimit = [Math]::Max(1, [Math]::Min(20, $TopN))
 $scanned = 0
 $accessible = 0
 $dshBytes = [int64]0
+$processCommitBytes = [int64]0
 $rows = New-Object System.Collections.ArrayList
 foreach ($key in @($entries.Keys)) {
   $processId = [int]$key
@@ -219,6 +227,7 @@ foreach ($key in @($entries.Keys)) {
   $scanned = $scanned + 1
   if ($bytes -lt 0) { continue }
   $accessible = $accessible + 1
+  $processCommitBytes = $processCommitBytes + $bytes
   $inTree = $tree.Contains($processId)
   if ($inTree) { $dshBytes = $dshBytes + $bytes }
   [void]$rows.Add([pscustomobject]@{
@@ -274,6 +283,8 @@ foreach ($bucket in ($rows | Group-Object -Property name)) {
 }
 $groups = @($groups | Sort-Object -Property bytes -Descending | Select-Object -First $groupLimit)
 $dshPids = @($tree | Sort-Object)
+$unattributedBytes = $info.commitUsed - $processCommitBytes
+if ($unattributedBytes -lt 0) { $unattributedBytes = [int64]0 }
 $sharePct = 0
 if ($info.commitUsed -gt 0) {
   $sharePct = [Math]::Round(($dshBytes * 100.0) / $info.commitUsed, 1)
@@ -284,9 +295,18 @@ if ($info.commitUsed -gt 0) {
   ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   systemCommitUsed = $info.commitUsed
   systemCommitLimit = $info.commitLimit
+  commitPeak = $info.commitPeak
   physicalTotal = $info.physicalTotal
   physicalAvailable = $info.physicalAvailable
+  systemCacheBytes = $info.systemCache
+  kernelTotalBytes = $info.kernelTotal
+  kernelPagedBytes = $info.kernelPaged
+  kernelNonpagedBytes = $info.kernelNonpaged
+  handleCount = $info.handleCount
+  threadCount = $info.threadCount
   processCount = $info.processCount
+  processCommitBytes = $processCommitBytes
+  unattributedBytes = $unattributedBytes
   scanned = $scanned
   accessible = $accessible
   dsh = [pscustomobject]@{

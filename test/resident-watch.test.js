@@ -95,3 +95,15 @@ test('the growth threshold is configurable and clamped', () => {
   assert.equal(tuned.residentGrowMb, 8192)
   assert.equal(tuned.residentGrowBytes, 8192 * MIB)
 })
+
+test('a suppressed program name re-baselines without a second alert', () => {
+  const first = trackResidents({ tracked: {}, attribution: sample(BASE, [[7, 2048, { name: 'chrome.exe' }]]), thresholds })
+  const second = trackResidents({
+    tracked: first.tracked,
+    attribution: sample(BASE + 6 * 60 * 1000, [[7, 3072, { name: 'chrome.exe' }]]),
+    thresholds,
+    suppressNames: new Set(['chrome.exe']),
+  })
+  assert.deepEqual(second.alerts, [])
+  assert.equal(second.tracked[7].baseBytes, 3 * GIB, 'the baseline still moves so the climb is not replayed')
+})

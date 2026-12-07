@@ -27,6 +27,8 @@ Turning the switch off immediately cancels any pending restart that has not star
 | `confirmSamples` | 3 | 1–10 | consecutive samples required for any state change |
 | `cooldownMinutes` | 30 | 5–1440 | minimum gap between restart attempts |
 | `restartGatePct` | 20 | 0–100 | restart gate; 0 disables the check |
+| `residentGrowMb` | 512 | 128–8192 | one process, or one program as a whole, growing this much (MiB) within 5 minutes raises one notice |
+| `groupWatch` | true | switch | program-wide growth watch (programs with at least two processes) |
 | `pluginMemory` | true | switch | plugin memory radar and the per-plugin view |
 | `pluginSampling` | true | switch | run heap-allocation sampling periodically |
 | `pluginSampleMinutes` | 15 | 5–120 | interval between periodic samples (minutes) |
@@ -48,7 +50,11 @@ Every field is volatile, so a change applies immediately without restarting DSH.
   | unknown | missing, invalid or stale (>60 s) samples | three consecutive valid samples leave it by band: `<75%` to normal, a hot band to warning / critical |
 
 - Samples **commit attribution** every 30 seconds: how much of the commit charge the DSH process tree holds, plus a per-program breakdown (expandable to individual pids).
+- Projects an **ETA to the critical line** at the current rate on the status pill, the summary popover, the card and the warning toast; only a sustained climb is projected, and spikes or projections beyond a day are left out.
+- **Growth watch** looks at both one process and the whole program: Chrome ×32, where each process adds a few hundred megabytes but the program doubles, is named as one program.
 - Freezes an **incident snapshot** on every warning/critical transition: the commit figures, DSH share and the largest programs as they looked at that moment, so a spike can still be explained later.
+- Splits the part of **commit that belongs to no process** into one read-only table: process totals, kernel paged/nonpaged pool and system cache, with a four-way verdict; shared pages and unreadable processes stay documented as boundaries.
+- When the crash timeline sees the crash count rise, parses Crashpad **automatically** once (five-minute throttle); with a dump or a crash record, a **Markdown incident report** can be downloaded (pressure, unattributed commit, dumps, crash records, incidents, attribution and advice in one file).
 - About 20 seconds after start, checks once for **DSH processes left over from a previous run** (under the install root, outside the current tree, parent chain dead). Detection is read-only; each leftover can be ended by hand.
 - While commit pressure is critical, **automatic plugin heap sampling is paused** and manual sampling/snapshots are refused, so the watchdog does not add pressure; one catch-up sample runs about a minute after recovery.
 - Reads the **pagefile and commit-limit configuration** every 5 minutes and gives read-only advice.
@@ -65,7 +71,7 @@ Every field is volatile, so a change applies immediately without restarting DSH.
 - The top of the card shows a 0–100 score and a grade: good ≥90, fair ≥75, poor ≥50, bad below that. Six weighted components add up to it: commit pressure 30, commit growth 20, crashes 15, plugin memory 15, event-loop p99 latency 10 and renderer heap 10.
 - **Every point is traceable**: below the score the card lists the main deductions, then all six components with their weight, the points lost and the raw reading. A score without its numbers would be superstition.
 - **Missing data never costs points.** If a probe has not run, the sample is stale, the plugin radar is off or the renderer never reported, that component shows "no data" and costs zero — it is neither treated as perfect nor as failing. The growth component needs at least two usable hour buckets spanning 30 minutes before it concludes anything.
-- **The advice list** merges eleven sources — pagefile advice, pressure state, restart-gate verdict, high-risk plugins, heap near the limit, external memory growth, crash count, event-loop latency, process warnings, resident growth and renderer heap — into one ordered table. Each item carries a "why" and a "how", and is marked as either **read-only advice** or an **action you can take** (for example "turning automatic restart on is enough"). It is capped at eight items and says how many were folded away.
+- **The advice list** merges thirteen sources — pagefile advice, pressure state, restart-gate verdict, high-risk plugins, heap near the limit, external memory growth, crash count, event-loop latency, process warnings, program-wide growth, resident growth, unattributed commit and renderer heap — into one ordered table. Each item carries a "why" and a "how", and is marked as either **read-only advice** or an **action you can take** (for example "turning automatic restart on is enough"). It is capped at eight items and says how many were folded away.
 - Pagefile advice used to render in the virtual-memory section; it now appears only here, so the same sentence never shows up twice.
 
 ## Commit attribution and the restart gate
@@ -75,6 +81,23 @@ Every field is volatile, so a change applies immediately without restarting DSH.
 - Each row expands into that program's individual processes with their commit, uptime and executable path; the expansion lists the eight largest, while the `×N` count is always the real total.
 - Grouping reuses the process names from the same snapshot, so it opens no extra handles and adds no measurable probe time. The trade-off is that **one name is one group**: old and new versions of the same executable (for example a leftover instance after an upgrade) share a row, and the expansion separates them by pid and path.
 - **Restart gate**: by default an automatic restart is only allowed when the DSH process tree holds at least 20% of the commit charge. If the share is lower, or attribution data is missing or older than 60 seconds, the restart is **blocked** (fail closed) and the reason is shown in the card and a toast — once per critical episode, not in a loop. Set `restartGatePct` to 0 to turn the check off.
+
+## ETA to the critical line
+
+- Every sample adds its commit usage to a **10-minute rolling window**, fitted with a least-squares slope; at least six points spanning two minutes are required before any projection.
+- Only a sustained climb is projected: a passing spike produces nothing, a rate below 32 MiB/hour produces nothing, and a projection farther than 24 hours is withheld instead of printing "about 3 days".
+- The target is the **earlier** of the two critical clauses: the percentage where `criticalPct` and `criticalAvailMb` both hold, or the 95% absolute line.
+- It appears on the bottom-right status pill (only when the projection is within two hours, so the always-on pill does not grow), in the summary popover, as a card metric, and in the warning/critical toast — also only within two hours so it does not bury the notice itself.
+- Pure calculation: the samples are the existing 5-second commit readings, so no probe was added. It is a linear projection; when usage plateaus the ETA simply stops showing instead of climbing forever.
+
+## Growth watch (per process and per program)
+
+- Each attribution round (30 seconds) checks two levels:
+  - **Per process**: a top-10 process holding at least 1 GiB that grows by `residentGrowMb` (512 MiB by default) within five minutes is named once.
+  - **Per program**: all processes of one program are summed first, with the same window and threshold; only programs with at least two processes take part, so the same climb is never announced twice.
+- When both levels agree in the same round only the program-wide notice is sent; per-process notices for that program stay quiet for 30 minutes (the baseline still moves, so the same growth is not replayed).
+- Both are warnings only. The program-wide watch can be turned off with `groupWatch` (on by default); it shares `residentGrowMb` with the per-process watch.
+- Typical case: 32 Chrome processes each add a few hundred megabytes while the total doubles — the pid ranking cannot see it, the per-program sum can.
 
 ## Incident snapshots (attribution at the warning/critical transition)
 
@@ -161,12 +184,26 @@ Every host plugin runs inside the same V8 isolate, and Node does not account hea
 - Reports are throttled to one per 30 seconds and the card sends one on mount. If no new reading arrives for 120 seconds the figure is marked stale — **the last number is kept but marked unavailable**, it is never shown as 0 and never presented as current.
 - A single reading above 64 GiB is rejected as nonsense. A browser without `performance.memory` is recorded as "unsupported", which is a lasting state: it does not turn into "stale" over time.
 
-## Crash dumps (Crashpad, parsed on demand)
+## Unattributed commit (what no process owns)
+
+- While enumerating processes the attribution probe also sums `PrivateUsage` over **every process whose handle it could open**; commit minus that sum is the part "no process owns". The same `GetPerformanceInfo` call reads **kernel paged pool, nonpaged pool and system cache**, and the card's "Unattributed commit (read-only)" section shows the three figures plus one verdict.
+- Four verdicts: a remainder under max(5% of commit, 512 MiB) means processes explain it; otherwise kernel pools covering at least half mean a driver is the likely source; a system cache of at least 2 GiB covering half means file caching is plausible; anything else stays "other" — drivers, shared pagefile sections, or processes that could not be opened.
+- Boundaries: process totals **only include processes whose handles could be opened** (the card states readable / total). Shared pagefile sections belong to no single process and unreadable processes never enter the sum, so both land in the remainder; it is an explanation, not a verdict against one process. When pressure is warning/critical and the remainder is at least 1 GiB, the advice list gains one entry pointing at this section.
+- The numbers come from the existing `top.ps1` and `system-info.ps1`; no new probe and no extra handles.
+
+## Crash dumps (Crashpad, parsed automatically after a crash)
 
 - The card has a **Parse recent dumps** button that calls `POST /api/memory-watchdog.minidump` and scans `%LOCALAPPDATA%\@deepseek-ai\dsh-desktop\Crashpad\reports\*.dmp` (the same layout under `%APPDATA%` is also tried).
+- **Automatic parse**: whenever the crash timeline sees the crash count rise (including the first history read after startup), it scans Crashpad once in the background. Repeated scans are throttled to one per five minutes, and the manual button always works.
 - Only the **header, module list, memory info list and exception stream** are parsed: it reports the crash code (for example `STATUS_NO_MEMORY` or `STATUS_STACK_BUFFER_OVERRUN`), the thread, the five largest modules, and the memory-range count with committed/reserved totals. It **never reads the full memory streams**, and never writes, changes or deletes a file.
 - Limits: a single `.dmp` above 512 MiB is skipped (by stat size, without reading it), at most five files are opened per scan, only one scan runs at a time, and one bad file does not fail the rest.
-- On the test machine DSH currently does **not** enable Crashpad — the directory does not exist — so this button normally reports "directory not found". That is not a failure; it means DSH never turned dumps on. If dumps do appear, it parses them as described.
+- On the test machine DSH currently does **not** enable Crashpad — the directory does not exist — so this button normally reports "directory not found" and the automatic scan records the same answer. That is not a failure; it means DSH never turned dumps on. If dumps do appear, it parses them as described.
+
+## Incident report (Markdown)
+
+- When a dump or a Windows crash record exists, the card offers **Download incident report (Markdown)** through `GET /api/memory-watchdog.report`. The report combines the pressure snapshot (including the ETA), unattributed commit, Crashpad dumps, Windows crash records, incident snapshots, current attribution and recommendations into one human-readable Markdown file named like `dsh-memory-watchdog-incident-2026-12-07T12-00-00.md`.
+- With neither dumps nor crash records it **does not produce an empty report**: the route returns 409 with a reason and the card says "no dumps or crash records yet; enable Crashpad and reproduce the crash", instead of showing a button that does nothing.
+- The diagnostics bundle (JSON) also carries `incidentReport.lines` (stored as lines so the 4000-character redaction cap cannot truncate it), passed through `redactValue` like everything else. The report is composed from already collected status only: no new probe, no file writes.
 
 ## Ending a process (manual)
 
@@ -178,7 +215,7 @@ Every host plugin runs inside the same V8 isolate, and Node does not account hea
 
 ## Diagnostics bundle (one click)
 
-- The **Download diagnostics** button saves a single JSON attachment named `dsh-memory-watchdog-diagnostics-2026-10-30T15-04-11-000Z.json`. It holds a status summary, the last 50 events, `trend.json`, `plugin-memory.json`, `blackbox.json` and `capability.json`.
+- The **Download diagnostics** button saves a single JSON attachment named `dsh-memory-watchdog-diagnostics-2026-10-30T15-04-11-000Z.json`. It holds a status summary, the last 50 events, `trend.json`, `plugin-memory.json`, `blackbox.json`, `capability.json`, the incident snapshots and `incidentReport.lines` (the same Markdown report, line by line).
 - It **excludes** heap profiles (`.heapprofile`), heap snapshots (`.heapsnapshot`) and all log text. A heap file is raw heap content; no amount of path scrubbing makes that safe to send. A `bundle.excluded` field states this inside the file so nobody has to guess why something is missing.
 - The whole payload passes through `lib/redact.js` before it is serialised: `C:\Users\<name>`, `/Users/<name>` and `/home/<name>` become `~`, and session ids keep only their first eight characters. This is the **only** channel that can carry machine detail off the computer, so the rules have dedicated tests (`test/redact.test.js`) and preflight fails if `lib/bundle.js` stops calling `redactValue`.
 - A missing file is not a failure: an unwritten `trend.json` shows up as `{ ok: false, error: "not written yet" }` and everything else still arrives.

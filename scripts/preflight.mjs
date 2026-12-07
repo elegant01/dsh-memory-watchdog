@@ -19,6 +19,10 @@ const REQUIRED_FILES = [
   'lib/store.js',
   'lib/attribution.js',
   'lib/resident-watch.js',
+  'lib/group-watch.js',
+  'lib/eta.js',
+  'lib/unattributed.js',
+  'lib/report.js',
   'lib/system-info.js',
   'lib/crash-history.js',
   'lib/trend.js',
@@ -154,7 +158,7 @@ export async function runPreflight({ root = defaultRoot } = {}) {
     check(checks, 'config:volatile-default-false', /\.default\(false\)\s*\.volatile\(\)/.test(source))
     check(checks, 'config:autoRestart', /autoRestart/.test(source))
     check(checks, 'config:resume-default-false', /resumeAfterCrash:\s*z[\s\S]{0,40}\.default\(false\)/.test(source))
-    for (const field of ['incidentSnapshot', 'orphanScan', 'pressureBackoff']) {
+    for (const field of ['incidentSnapshot', 'orphanScan', 'pressureBackoff', 'groupWatch']) {
       check(checks, `config:default-on:${field}`, new RegExp(`${field}:\\s*z[\\s\\S]{0,40}\\.default\\(true\\)`).test(source), field)
     }
     for (const field of ['warningPct', 'criticalPct', 'criticalAvailMb', 'confirmSamples', 'cooldownMinutes', 'restartGatePct', 'residentGrowMb']) {
@@ -180,6 +184,15 @@ export async function runPreflight({ root = defaultRoot } = {}) {
     check(checks, 'runtime:incidents', /captureIncident\(/.test(source) && /INCIDENT_LIMIT/.test(source))
     check(checks, 'runtime:orphans', /scanOrphans\(/.test(source) && /killOrphan\(/.test(source))
     check(checks, 'runtime:pressure-backoff', /applyPressureBackoff\(/.test(source) && /pressure-critical/.test(source))
+    check(checks, 'runtime:eta', /estimateEta\(/.test(source) && /recordEtaPoint\(/.test(source), 'the ETA must be computed from the recorded sample series')
+    check(checks, 'runtime:group-watch', /trackGroups\(/.test(source) && /groupWatchEnabled\(/.test(source))
+    check(checks, 'runtime:unattributed', /summarizeUnattributed\(/.test(source), 'the process/kernel remainder must come from one summary')
+    check(
+      checks,
+      'runtime:auto-minidump',
+      /MINIDUMP_AUTO_REFRESH_MS/.test(source) && /lastMinidumpAutoAt/.test(source) && /inspectMinidumps\(\)/.test(source),
+      'a crash record should trigger a throttled dump scan',
+    )
   }
 
   const resumePath = join(root, 'lib/resume.js')
@@ -199,6 +212,20 @@ export async function runPreflight({ root = defaultRoot } = {}) {
     check(checks, 'resident:rebaseline', /baseBytes: bytes/.test(source))
   }
 
+  const groupPath = join(root, 'lib/group-watch.js')
+  if (await exists(groupPath)) {
+    const source = await readFile(groupPath, 'utf8')
+    check(checks, 'group-watch:warn-only', !/kill|terminate|taskkill|spawn/i.test(source), 'the program growth watch must stay read-only')
+    check(checks, 'group-watch:multi-member', /GROUP_WATCH_MIN_MEMBERS/.test(source), 'single-process programs belong to the per-pid watch')
+  }
+
+  const etaPath = join(root, 'lib/eta.js')
+  if (await exists(etaPath)) {
+    const source = await readFile(etaPath, 'utf8')
+    check(checks, 'eta:read-only', !/writeFile|unlink|rm\(/.test(source), 'the ETA is a calculation, not a data store')
+    check(checks, 'eta:horizon', /ETA_MAX_HORIZON_MS/.test(source) && /ETA_MIN_RATE_MB_PER_HOUR/.test(source))
+  }
+
   const topScript = join(root, 'lib/resources/top.ps1')
   if (await exists(topScript)) {
     const source = await readFile(topScript, 'utf8')
@@ -209,6 +236,12 @@ export async function runPreflight({ root = defaultRoot } = {}) {
     // every accessible process by name, not just the rows it fetched details for.
     check(checks, 'top:groups', /Group-Object -Property name/.test(source))
     check(checks, 'top:groups-capped', /Select-Object -First \$groupLimit/.test(source))
+    check(
+      checks,
+      'top:unattributed',
+      /processCommitBytes/.test(source) && /unattributedBytes/.test(source) && /kernelPagedBytes/.test(source),
+      'the probe must sum process commit and report kernel pools in the same snapshot',
+    )
   }
 
   const orphanScanScript = join(root, 'lib/resources/orphans.ps1')
@@ -256,6 +289,12 @@ export async function runPreflight({ root = defaultRoot } = {}) {
     )
     check(
       checks,
+      'routes:report',
+      source.includes('/api/memory-watchdog.report') && /text\/markdown/.test(source) && /content-disposition/.test(source),
+      'the incident report downloads as a Markdown attachment',
+    )
+    check(
+      checks,
       'routes:orphans-post',
       source.includes('/api/memory-watchdog.orphans') &&
         source.includes('/api/memory-watchdog.orphans-kill') &&
@@ -290,6 +329,14 @@ export async function runPreflight({ root = defaultRoot } = {}) {
     check(checks, 'crashpad:size-limit', /CRASHPAD_MAX_FILE_BYTES/.test(source))
   }
 
+  const reportPath = join(root, 'lib/report.js')
+  if (await exists(reportPath)) {
+    const source = await readFile(reportPath, 'utf8')
+    check(checks, 'report:read-only', !/writeFile|unlink|rm\(|spawn|execFile/i.test(source), 'the report is composed, not written or executed')
+    check(checks, 'report:withholds-empty', /availability\.available !== true/.test(source), 'an empty report must be refused with a reason')
+    check(checks, 'report:sections', /无主内存/.test(source) && /Crashpad 转储/.test(source) && /事故现场/.test(source))
+  }
+
   const clientPath = join(root, 'lib/client/index.js')
   if (await exists(clientPath)) {
     const client = await readFile(clientPath, 'utf8')
@@ -301,7 +348,7 @@ export async function runPreflight({ root = defaultRoot } = {}) {
     check(checks, 'client:disclosure-gate', client.includes('disclosure6') && client.includes('disclosure7'))
     check(checks, 'client:events-route', client.includes('/api/memory-watchdog.events'))
     check(checks, 'client:resume-route', client.includes('/api/memory-watchdog.resume'))
-    for (const section of ['healthTitle', 'adviceTitle', 'rendererTitle', 'minidumpTitle', 'attributionTitle', 'attributionGroupLabel', 'residentGrowLabel', 'incidentTitle', 'orphanTitle', 'pluginPressurePaused', 'systemTitle', 'crashTitle', 'historyTitle', 'trendTitle', 'resumeTitle', 'copyDiagnostics', 'bundle', 'bundleNote']) {
+    for (const section of ['healthTitle', 'adviceTitle', 'rendererTitle', 'minidumpTitle', 'reportDownload', 'unattributedTitle', 'githubLabel', 'attributionTitle', 'attributionGroupLabel', 'residentGrowLabel', 'groupGrowLabel', 'etaLabel', 'incidentTitle', 'orphanTitle', 'pluginPressurePaused', 'systemTitle', 'crashTitle', 'historyTitle', 'trendTitle', 'resumeTitle', 'copyDiagnostics', 'bundle', 'bundleNote']) {
       check(checks, `client:section:${section}`, client.includes(section), section)
     }
     check(checks, 'client:read-only', !/-HostPid|-MainPid|scriptPath|spawnProcess|-File\s|taskkill|Stop-Process/i.test(client))
@@ -314,6 +361,7 @@ export async function runPreflight({ root = defaultRoot } = {}) {
     // if the module ever stops routing its payload through redactValue.
     check(checks, 'bundle:redacts', /redactValue\s*\(/.test(source), 'the bundle must pass through redactValue')
     check(checks, 'bundle:incidents', /INCIDENT_FILE/.test(source), 'incident snapshots belong in the bundle')
+    check(checks, 'bundle:incident-report', /buildIncidentReport\(/.test(source), 'the human-readable report rides along with the JSON bundle')
   }
 
   for (const script of ['lib/attribution.js', 'lib/system-info.js', 'lib/crash-history.js']) {

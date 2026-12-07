@@ -43,8 +43,16 @@ function Get-MemoryInfo {
   return [ordered]@{
     commitUsed = [int64]$info.CommitTotal.ToInt64() * $pageSize
     commitLimit = [int64]$info.CommitLimit.ToInt64() * $pageSize
+    commitPeak = [int64]$info.CommitPeak.ToInt64() * $pageSize
     physicalTotal = [int64]$info.PhysicalTotal.ToInt64() * $pageSize
     physicalAvailable = [int64]$info.PhysicalAvailable.ToInt64() * $pageSize
+    systemCache = [int64]$info.SystemCache.ToInt64() * $pageSize
+    kernelTotal = [int64]$info.KernelTotal.ToInt64() * $pageSize
+    kernelPaged = [int64]$info.KernelPaged.ToInt64() * $pageSize
+    kernelNonpaged = [int64]$info.KernelNonpaged.ToInt64() * $pageSize
+    handleCount = [int]$info.HandleCount
+    threadCount = [int]$info.ThreadCount
+    processCount = [int]$info.ProcessCount
   }
 }
 
@@ -144,8 +152,16 @@ $memory = Get-MemoryInfo
   automaticManaged = $automaticManaged
   commitUsed = $memory.commitUsed
   commitLimit = $memory.commitLimit
+  commitPeak = $memory.commitPeak
   physicalTotal = $memory.physicalTotal
   physicalAvailable = $memory.physicalAvailable
+  systemCache = $memory.systemCache
+  kernelTotal = $memory.kernelTotal
+  kernelPaged = $memory.kernelPaged
+  kernelNonpaged = $memory.kernelNonpaged
+  handleCount = $memory.handleCount
+  threadCount = $memory.threadCount
+  processCount = $memory.processCount
   pagefileTotalBytes = $totalBytes
   pagefiles = @($pagefiles)
 } | ConvertTo-Json -Depth 5 -Compress

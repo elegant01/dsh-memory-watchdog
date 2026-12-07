@@ -715,6 +715,60 @@ test('a failing minidump probe records the error instead of throwing', async () 
   await h.cleanup()
 })
 
+test('a crash record triggers one automatic dump scan and an incident report', async () => {
+  const scans = []
+  const h = await harness({
+    crashProbe: async () => ({
+      ok: true,
+      at: 1,
+      error: null,
+      days: 7,
+      limit: 20,
+      logDir: 'logs',
+      items: [{ at: 5, code: 'crash.renderer-oom', module: 'node.exe', oom: { oomClass: 'oom-heap' } }],
+      crashCount: 1,
+      eventCount: 0,
+    }),
+    crashpadProbe: async () => {
+      scans.push(1)
+      return {
+        available: true,
+        reason: null,
+        dir: 'C:\\dumps',
+        checked: [{ dir: 'C:\\dumps', ok: true, error: null }],
+        total: 1,
+        dumps: [
+          {
+            ok: true,
+            path: 'C:\\dumps\\a.dmp',
+            bytes: 6 * MIB,
+            modifiedAt: 5,
+            crashAt: 5,
+            exception: { threadId: 1, code: '0xc0000017', address: '0', label: 'STATUS_NO_MEMORY' },
+            modules: { total: 2, top: [{ name: 'node.exe', size: 64 * MIB }], truncated: false },
+            memory: { entries: 1, total: 1, committedBytes: GIB, reservedBytes: GIB, truncated: false },
+          },
+        ],
+      }
+    },
+  })
+  await h.tickAfter(1000)
+  await settle()
+  assert.equal(scans.length, 1, 'the first crash record triggers one dump scan')
+  assert.equal(h.rt.status().minidumps.available, true)
+  assert.equal(h.rt.status().report.available, true)
+
+  const report = h.rt.incidentReport()
+  assert.equal(report.ok, true)
+  assert.match(report.text, /STATUS_NO_MEMORY/)
+  assert.match(report.text, /crash\.renderer-oom/)
+
+  await h.tickAfter(1000)
+  await settle()
+  assert.equal(scans.length, 1, 'the automatic scan is throttled, not polled')
+  await h.cleanup()
+})
+
 test('samples and pressure transitions feed the long-term trend', async () => {
   const h = await harness()
   assert.notEqual(h.rt.trend, null, 'the trend log is wired into the runtime')
@@ -1196,5 +1250,94 @@ test('a startup orphan scan lists leftovers and kill re-checks the exact identit
   assert.equal(calls[0].script.endsWith('orphan-kill.ps1'), true)
   assert.ok(calls[0].args.join(' ').includes('133000000000000000'), 'the plan carries the exact creation time')
   assert.ok(h.rt.notices.some((notice) => notice.code === 'orphan.kill'))
+  await h.cleanup()
+})
+
+test('a sustained climb exposes an ETA in the status payload', async () => {
+  const h = await harness({ autoRestart: false })
+  for (let index = 0; index < 48; index += 1) {
+    await h.feed(70 + index * 0.2)
+  }
+  const status = h.rt.status()
+  assert.equal(status.eta.available, true)
+  assert.equal(status.eta.targetPct, 95)
+  assert.ok(status.eta.etaMinutes > 0 && status.eta.etaMinutes <= 24 * 60, String(status.eta.etaMinutes))
+  assert.ok(status.eta.rateMbPerHour > 0)
+  await h.cleanup()
+})
+
+test('the warning toast carries a short ETA when the climb is sustained', async () => {
+  const h = await harness({ autoRestart: false })
+  await primeNormal(h.feed)
+  for (let index = 1; index <= 24; index += 1) await h.feed(70 + index * 0.3)
+  await h.feed(82)
+  await h.feed(82)
+  await h.feed(82)
+  const notice = h.rt.notices.find((entry) => entry.code === 'pressure.warning')
+  assert.ok(notice, 'warning notice exists')
+  assert.ok(Number.isFinite(notice.params.etaMinutes), JSON.stringify(notice.params))
+  assert.ok(notice.params.etaMinutes > 0 && notice.params.etaMinutes <= 120)
+  await h.cleanup()
+})
+
+test('a program whose processes add up is announced once and its pid alert is suppressed', async () => {
+  const series = [
+    { groupMb: 1200, pidMb: 700 },
+    { groupMb: 2200, pidMb: 1500 },
+  ]
+  let calls = 0
+  const h = await harness({
+    autoRestart: false,
+    attribution: async () => {
+      const entry = series[Math.min(calls, series.length - 1)]
+      calls += 1
+      return {
+        ok: true,
+        systemCommitUsed: 40 * GIB,
+        dsh: { bytes: 2 * GIB, count: 3 },
+        top: [{ pid: 7, parentPid: 1, name: 'chrome.exe', bytes: entry.pidMb * MIB, dsh: false }],
+        groups: [
+          {
+            name: 'chrome.exe',
+            count: 32,
+            bytes: entry.groupMb * MIB,
+            dsh: false,
+            members: [{ pid: 7, bytes: entry.pidMb * MIB, dsh: false }],
+          },
+        ],
+      }
+    },
+  })
+  await h.tickAfter(1000)
+  await settle()
+  assert.equal(calls, 1)
+  assert.equal(h.rt.groupAlerts.length, 0)
+
+  await h.tickAfter(6 * 60 * 1000)
+  await settle()
+  assert.equal(calls, 2)
+  assert.equal(h.rt.groupAlerts.length, 1)
+  assert.equal(h.rt.groupAlerts[0].name, 'chrome.exe')
+  assert.equal(h.rt.groupAlerts[0].growthBytes, 1000 * MIB)
+  assert.equal(h.rt.notices.filter((notice) => notice.code === 'attribution.group-growing').length, 1)
+  assert.equal(h.rt.residentAlerts.length, 0, 'the pid alert for the same program is suppressed')
+  const status = h.rt.status()
+  assert.equal(status.groupWatch.tracked, 1)
+  assert.equal(status.groupWatch.alerts.length, 1)
+  assert.equal(status.groupWatch.alerts[0].count, 32)
+  await h.cleanup()
+})
+
+test('the program growth watch defaults on and clears its state when turned off', async () => {
+  const h = await harness({ autoRestart: false })
+  assert.equal(h.rt.groupWatchEnabled(), true)
+  h.rawConfig.groupWatch = false
+  h.rt.onConfigUpdate(['groupWatch'])
+  assert.equal(h.rt.groupWatchEnabled(), false)
+  const status = h.rt.status()
+  assert.equal(status.groupWatch.enabled, false)
+  assert.equal(status.groupWatch.alerts.length, 0)
+  assert.equal(status.config.groupWatch, false)
+  assert.ok(h.rt.notices.some((notice) => notice.code === 'settings.groupWatch' && notice.params.enabled === false))
   await h.cleanup()
 })

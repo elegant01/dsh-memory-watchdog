@@ -263,6 +263,7 @@ test('the pill is clickable and opens the summary popover', async () => {
   assert.equal(pill.props.style.pointerEvents, 'auto')
   assert.equal(pill.props.style.cursor, 'pointer')
   assert.equal(typeof pill.props.onClick, 'function')
+  assert.match(JSON.stringify(pill), /约 12m 0s后到危险线/)
   assert.equal(closed.props.children.find((child) => child && child.type && child.type.name === 'SummaryPopover'), undefined)
 
   react.setHooks([0, true, true])
@@ -280,6 +281,8 @@ test('the pill is clickable and opens the summary popover', async () => {
   assert.match(text, /已通过：DSH 是当前主要占用者/)
   assert.match(text, /DeepSeek Harness\.exe/)
   assert.match(text, /采样延迟 2 次/)
+  assert.match(text, /预计到危险线/)
+  assert.match(text, /按当前增速约 12m 0s后到达危险线/)
   assert.match(text, /收起/)
   assert.match(String(tree.props.style.transition), /opacity 140ms/)
   assert.equal(tree.props.style.opacity, 0, 'the popover starts hidden and fades in')
@@ -376,6 +379,33 @@ function fullStatus() {
       physicalAvailable: 6 * 1024 ** 3,
       sampleAgeMs: 1200,
     },
+    eta: {
+      available: true,
+      reason: null,
+      etaMs: 12 * 60 * 1000,
+      etaMinutes: 12,
+      rateMbPerHour: 300,
+      points: 80,
+      spanMs: 300000,
+      targetPct: 95,
+    },
+    groupWatch: {
+      enabled: true,
+      growMb: 512,
+      windowMs: 300000,
+      tracked: 1,
+      alerts: [
+        {
+          name: 'chrome.exe',
+          count: 32,
+          dsh: false,
+          bytes: 6 * 1024 ** 3,
+          growthBytes: 1024 ** 3,
+          spanMs: 300000,
+          at: 9,
+        },
+      ],
+    },
     action: { state: 'observing', cancelable: false },
     cooldown: { active: false, remainingMs: 0 },
     episode: { id: null, attempted: false, canceled: false },
@@ -449,6 +479,23 @@ function fullStatus() {
         { at: 4, code: 'system.resource-exhaustion', severity: 'warn', detail: 'node.exe used most of the commit charge', sources: ['windows-event'] },
       ],
     },
+    unattributed: {
+      available: true,
+      commitUsed: 44 * 1024 ** 3,
+      processBytes: 26 * 1024 ** 3,
+      processPct: 59.1,
+      remainderBytes: 18 * 1024 ** 3,
+      remainderPct: 40.9,
+      kernelPagedBytes: 9 * 1024 ** 3,
+      kernelNonpagedBytes: 2 * 1024 ** 3,
+      kernelTotalBytes: 11 * 1024 ** 3,
+      systemCacheBytes: 2 * 1024 ** 3,
+      accessible: 80,
+      processCount: 100,
+      slackBytes: 2 * 1024 ** 3,
+      verdict: 'kernel',
+    },
+    report: { available: true, reason: null, source: 'minidump', dumps: 1, crashes: 2 },
     history: [
       { kind: 'pressure-critical', at: 5, pressure: { pct: 91.5 } },
       { kind: 'restart-failed', at: 6, pressure: { pct: 90.1 } },
@@ -503,8 +550,19 @@ function fullStatus() {
           text: 'pagefile-ok',
           value: { suggestionMb: null, pagefileMb: 10000, headroomMb: 16384 },
         },
+        {
+          key: 'unattributed-memory',
+          code: null,
+          severity: 'warn',
+          kind: 'advice',
+          source: 'unattributed',
+          why: 'unattributed',
+          how: 'unattributed-check',
+          text: 'unattributed-memory',
+          value: { remainder: '18.00 GiB', remainderPct: 40.9, process: '26.00 GiB', paged: '9.00 GiB', nonpaged: '2.00 GiB', cache: '2.00 GiB', verdict: 'kernel' },
+        },
       ],
-      total: 2,
+      total: 3,
       truncated: false,
       actionCount: 0,
     },
@@ -580,6 +638,13 @@ test('the zh and en dictionaries cover the same keys', () => {
     'rendererTitle',
     'minidumpTitle',
     'minidumpUnavailable.no-dumps',
+    'unattributedTitle',
+    'unattributedVerdict.kernel',
+    'reportDownload',
+    'reportNone',
+    'githubLabel',
+    'adviceTexts.unattributed-memory',
+    'adviceHows.unattributed-check',
   ]) {
     assert.ok(Object.prototype.hasOwnProperty.call(zh, key), `missing ${key}`)
     assert.equal(typeof zh[key], 'string')
@@ -608,6 +673,13 @@ test('the guard card renders the attribution, pagefile, crash, history and resum
   assert.match(text, /已通过：DSH 是当前主要占用者/)
   assert.match(text, /虚拟内存配置（只读）/)
   assert.match(text, /pagefile\.sys/)
+  assert.match(text, /无主内存（只读）/)
+  assert.match(text, /进程合计 26\.0 GiB（59\.1%）；其余 18\.0 GiB（40\.9%）没有落到进程头上/)
+  assert.match(text, /内核分页池 9\.00 GiB · 非分页池 2\.00 GiB · 系统缓存 2\.00 GiB/)
+  assert.match(text, /内核池覆盖了剩余部分的大头/)
+  assert.match(text, /下载事故报告（Markdown）/)
+  assert.match(text, /提交里有 18\.00 GiB（40\.9%）没有落到进程头上/)
+  assert.match(text, /https:\/\/github\.com\/elegant01\/dsh-memory-watchdog/)
   assert.match(text, /分页文件与提交上限看起来正常/)
   assert.match(text, /健康评分/)
   assert.match(text, /主要扣分项/)

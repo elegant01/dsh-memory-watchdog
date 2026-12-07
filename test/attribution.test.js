@@ -54,6 +54,26 @@ test('attribution normalizes a probe result and computes the DSH share itself', 
   assert.equal(result.top[0].dsh, true)
 })
 
+test('attribution carries the same-snapshot process sum and kernel pools', () => {
+  const result = normalizeAttribution(
+    raw({
+      processCommitBytes: 25 * GIB,
+      processCount: 100,
+      kernelPagedBytes: 6 * GIB,
+      kernelNonpagedBytes: 2 * GIB,
+      kernelTotalBytes: 8 * GIB,
+      systemCacheBytes: 3 * GIB,
+    }),
+    { at: 5000 },
+  )
+  assert.equal(result.processCommitBytes, 25 * GIB)
+  assert.equal(result.processCount, 100)
+  assert.equal(result.kernelPagedBytes, 6 * GIB)
+  assert.equal(result.kernelNonpagedBytes, 2 * GIB)
+  assert.equal(result.kernelTotalBytes, 8 * GIB)
+  assert.equal(result.systemCacheBytes, 3 * GIB)
+})
+
 test('attribution merges per-process rows into per-program groups', () => {
   const result = normalizeAttribution(raw(), { at: 5000 })
   assert.deepEqual(result.groups.map((group) => group.name), ['big.exe', 'small.exe'])

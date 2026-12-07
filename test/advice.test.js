@@ -16,6 +16,7 @@ function calmStatus() {
     heap: { nearLimit: false, externalRateMbPerHour: 0 },
     signals: { enabled: true, loop: { p99Ms: 5 }, warnings: { total: 0, byName: {} } },
     residents: { alerts: [] },
+    attribution: { ok: true, ageMs: 5000 },
   }
 }
 
@@ -208,4 +209,47 @@ test('a null status degrades to an empty list instead of throwing', () => {
   const result = buildAdvice({})
   assert.deepEqual(result.items, [])
   assert.deepEqual(buildAdvice().items, [])
+})
+
+test('program-wide growth is listed once and hides the pid alert for the same program', () => {
+  const status = calmStatus()
+  status.groupWatch = {
+    alerts: [{ name: 'chrome.exe', count: 32, dsh: false, bytes: 9 * GIB, growthBytes: 2 * GIB, spanMs: 360000 }],
+  }
+  status.residents = {
+    alerts: [{ pid: 10, name: 'chrome.exe', dsh: false, bytes: 3 * GIB, growthBytes: GIB, spanMs: 300000 }],
+  }
+  const result = buildAdvice({ status })
+  assert.deepEqual(keys(result), ['group-growth'])
+  assert.equal(result.items[0].value.count, 32)
+  assert.equal(result.items[0].value.growthMb, 2048)
+  assert.equal(result.items[0].how, 'close-app')
+})
+
+test('a leftover commit remainder adds one entry only while pressure is high', () => {
+  const status = calmStatus()
+  status.pressure = { state: 'warning', pct: 84 }
+  status.unattributed = {
+    available: true,
+    processBytes: 25 * GIB,
+    processPct: 60,
+    remainderBytes: 12 * GIB,
+    remainderPct: 30,
+    kernelPagedBytes: 7 * GIB,
+    kernelNonpagedBytes: 2 * GIB,
+    kernelTotalBytes: 9 * GIB,
+    systemCacheBytes: GIB,
+    verdict: 'kernel',
+  }
+  const warned = buildAdvice({ status })
+  const entry = warned.items.find((item) => item.key === 'unattributed-memory')
+  assert.ok(entry)
+  assert.equal(entry.how, 'unattributed-check')
+  assert.equal(entry.value.paged, '7.00 GiB')
+
+  const calm = buildAdvice({ status: { ...status, pressure: { state: 'normal', pct: 40 } } })
+  assert.equal(calm.items.some((item) => item.key === 'unattributed-memory'), false)
+
+  const explained = buildAdvice({ status: { ...status, unattributed: { ...status.unattributed, verdict: 'processes' } } })
+  assert.equal(explained.items.some((item) => item.key === 'unattributed-memory'), false)
 })
