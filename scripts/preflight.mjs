@@ -136,7 +136,7 @@ export async function runPreflight({ root = defaultRoot } = {}) {
   check(checks, 'manifest:exports:patch', manifest.exports?.['./cordis.patch.yml'] === './cordis.patch.yml', JSON.stringify(manifest.exports?.['./cordis.patch.yml'] ?? null))
   check(checks, 'manifest:dsh:patch', manifest.dsh?.bundle?.patch === './cordis.patch.yml', String(manifest.dsh?.bundle?.patch))
   check(checks, 'manifest:dsh:client-platform', manifest.dsh?.client?.platform === 'web', String(manifest.dsh?.client?.platform))
-  check(checks, 'manifest:engines:dsh', manifest.engines?.dsh === '>=0.2.0-rc.1 <0.3', String(manifest.engines?.dsh))
+  check(checks, 'manifest:engines:dsh', manifest.engines?.dsh === '>=0.2.0-rc.1 <0.4', String(manifest.engines?.dsh))
   check(checks, 'manifest:no-dsh-peer', manifest.peerDependencies === undefined || manifest.peerDependencies?.dsh === undefined)
   const files = Array.isArray(manifest.files) ? manifest.files : []
   check(checks, 'manifest:files:lib', files.includes('lib'), JSON.stringify(files))

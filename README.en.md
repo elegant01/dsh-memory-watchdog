@@ -3,7 +3,7 @@
 A Windows commit-memory watchdog for DSH Desktop. It continuously samples system commit charge, tells you **who is eating commit memory**, gives read-only pagefile advice and a 7-day crash timeline, and warns in the UI when memory enters the warning or critical range. **Automatic restart is off by default**, and **resume-after-crash is off by default**. It can also attribute V8 heap allocations inside the Host process **per plugin**, ranking each plugin's memory use and its leak risk.
 
 - Platform: Windows x64
-- DSH: `>=0.2.0-rc.1 <0.3`
+- DSH: `>=0.2.0-rc.1 <0.4`
 - Automatic restart: **off by default (opt-in)**
 - Resume after crash: **off by default (opt-in)**
 - Plugin memory: **on by default** (zero-cost radar plus periodic heap-allocation sampling)

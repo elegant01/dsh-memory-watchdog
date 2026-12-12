@@ -2,7 +2,7 @@
   "name": "dsh-memory-watchdog",
   "displayName": "DSH Memory Guard",
   "description": "Windows commit-memory watchdog for DSH Desktop: attribution, configurable thresholds, a restart gate, read-only pagefile advice, a crash timeline and opt-in restart / crash-resume.",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -25,7 +25,7 @@
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.2.0-rc.1 <0.3"
+    "dsh": ">=0.2.0-rc.1 <0.4"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "~3.18.5"

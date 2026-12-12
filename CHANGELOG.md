@@ -2,6 +2,12 @@
 
 本文件记录 `dsh-memory-watchdog` 的可见变化。版本号跟着 `package.json` 走。
 
+## 0.13.1
+
+- 变更：`engines.dsh` 上限从 `<0.3` 放宽到 `<0.4`，声明与 0.3.0 系列兼容。逐条核对过 0.3.0-rc.1 的升级指南（v0.2.3-alpha.1~4、v0.3.0-alpha.1 全部破坏项）与现行文档：`connection.fetch` 路由、`ctx.sessionController`、`loader/volatile-update`、`plugins.bundle.config` 与 `shell.overlay` 槽位、三个 client inject 包均未变化；被移除的 `dsh-client-ui-rewind`、`ctx.sessionQuery.inspectSession`、`sessionActivities`、`settings.plugins.tab` 本插件都未使用。
+- 边界：兼容性依据来自 0.3.0-rc.1 官方包内的升级指南与子系统文档，未在 0.3.0 宿主上实际运行冒烟；若 0.3.0 正式版再改槽位契约，需按升级指南重新核对。
+- 变更：插件版本升到 0.13.1。
+
 ## 0.13.0
 
 - 新增：无主内存拆解。归因探针在枚举进程时把所有**可打开句柄**的进程 `PrivateUsage` 相加，用系统提交减出「没落到进程头上」的部分；同一次 `GetPerformanceInfo` 读出内核分页池、非分页池与系统缓存，面板「无主内存（只读）」给出三组数字和一句判断：余量在误差线内（提交的 5% 与 512 MiB 取大）→ 进程可解释；内核池覆盖一半以上 → 多半是驱动；系统缓存 ≥2 GiB 且覆盖一半以上 → 可能是文件缓存；都不够 → 驱动、共享页文件段或无权读取的进程。
