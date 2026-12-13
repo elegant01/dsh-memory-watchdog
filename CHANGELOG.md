@@ -2,6 +2,11 @@
 
 本文件记录 `dsh-memory-watchdog` 的可见变化。版本号跟着 `package.json` 走。
 
+## 0.14.1
+
+- 变更：插件卡片「崩溃后自动续接」一节在 `status.resume.hostAutoResume === true` 时显示一行说明：宿主原生会话恢复（`sessionAutoResume`）已接管，本插件的续接自动让位；此时手动「检查一次」返回并显示「宿主原生会话恢复已接管，本次跳过了插件扫描」，不再误报「0 个候选」。
+- 变更：插件版本升到 0.14.1。
+
 ## 0.14.0
 
 - 新增：会话面板常驻行。利用 DSH 0.3.0 新增的 `sessionPanelActivities` 与 `conversation.session.panel.*` 槽位，在 Session panel 里显示一行实时提交内存（正常 / 预警 / 危险三态）；预警时显示为进行中并出现在 Session island，危险时变为「需要处理」。展开该行给出按程序合并的提交归因（前 4 名，含进程数）与首要建议；状态直接用现有的 2 秒轮询，不新增采集。

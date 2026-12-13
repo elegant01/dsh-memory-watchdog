@@ -1009,3 +1009,22 @@ test('the General Settings row summarises pressure and both switches', async () 
   assert.match(text, /内存 61\.5% · 可用 22\.0 GiB/)
   assert.match(text, /自动重启：开 · 崩溃续接：关/)
 })
+
+test('the card tells the reader when the host-native auto-resume owns resuming', async () => {
+  const status = {
+    ...fullStatus(),
+    resume: { enabled: false, scanning: false, lastScanAt: null, lastScan: null, ledger: [], hostAutoResume: true },
+  }
+  const { exports } = loadClient({ status })
+  const io = fakeContext()
+  exports.apply(io.ctx)
+  const card = io.registrations.find((entry) => entry.definition.name === 'plugins.bundle.config')
+  const element = card.renderer({ view: 'page' })
+  const props = { ...element.props, t: io.ctx.locale.bind('settings.memory-watchdog') }
+  element.type(props)
+  await flush()
+  const tree = element.type(props)
+  const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  assert.match(text, /宿主已启用原生会话恢复/)
+  assert.match(text, /不会重复注入/)
+})
