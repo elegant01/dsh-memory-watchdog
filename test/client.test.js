@@ -93,9 +93,10 @@ async function flush() {
   for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve))
 }
 
-function fakeContext() {
+function fakeContext(options = {}) {
   const locales = []
   const injections = []
+  const serviceInjections = []
   const registrations = []
   const dictionaries = new Map()
   function lookup(namespace, key, params) {
@@ -112,6 +113,15 @@ function fakeContext() {
     effect(fn) {
       fn()
     },
+    inject(names, callback) {
+      serviceInjections.push(names)
+      callback({
+        effect(fn) {
+          fn()
+        },
+        ...(options.services ?? {}),
+      })
+    },
     locale: {
       register(namespace, dictionariesForNamespace) {
         dictionaries.set(namespace, dictionariesForNamespace)
@@ -119,6 +129,12 @@ function fakeContext() {
       },
       bind(namespace) {
         return (key, params) => lookup(namespace, key, params)
+      },
+      getSnapshot() {
+        return { revision: 1 }
+      },
+      subscribe() {
+        return () => {}
       },
     },
     slots: {
@@ -132,7 +148,7 @@ function fakeContext() {
       },
     },
   }
-  return { ctx, locales, injections, registrations }
+  return { ctx, locales, injections, serviceInjections, registrations }
 }
 
 test('the client bundle loads without touching the network', () => {
@@ -169,8 +185,15 @@ test('apply registers locale copy and both UI slots', () => {
   }
   assert.match(en.enabledOff, /off/)
   assert.match(zh.enabledOff, /已关闭/)
-  assert.deepEqual(io.injections, ['plugins.bundle.config', 'shell.overlay'])
-  assert.equal(io.registrations.length, 2)
+  assert.deepEqual(io.injections, [
+    'plugins.bundle.config',
+    'shell.overlay',
+    'conversation.session.panel.activity.icon',
+    'conversation.session.panel.activity.item.content',
+    'settings.general.item',
+  ])
+  assert.deepEqual(io.serviceInjections.map((names) => Array.from(names)), [['sessionPanelActivities']])
+  assert.equal(io.registrations.length, 5)
 
   const [card, overlay] = io.registrations
   assert.equal(card.definition.name, 'plugins.bundle.config')
@@ -853,4 +876,136 @@ test('third-party pids get an end button while DSH pids never do', async () => {
   const confirm = render('chrome.exe', { key: 'gchrome.exe', phase: 'confirm' })
   assert.match(confirm, /结束 chrome\.exe 的全部 3 个进程？/)
   assert.match(confirm, /全部结束/)
+})
+
+test('the Session panel activity reports one expandable pressure row', async () => {
+  let activity = null
+  const io = fakeContext({
+    services: {
+      sessionPanelActivities: {
+        register(definition) {
+          activity = definition
+          return () => {}
+        },
+      },
+    },
+  })
+  const { exports } = loadClient({
+    status: {
+      ok: true,
+      pressure: { state: 'warning', pct: 84.2, availableCommit: 6 * 1024 ** 3 },
+      eta: { available: true, etaMinutes: 23 },
+      attribution: { groups: [{ name: 'chrome.exe', bytes: 4 * 1024 ** 3, count: 3 }] },
+      advice: { total: 2, items: [{ text: '结束闲置的 Chrome 窗口' }] },
+    },
+  })
+  exports.apply(io.ctx)
+  assert.ok(activity, 'the activity must register through sessionPanelActivities')
+  assert.equal(activity.id, 'dsh-memory-watchdog')
+  assert.equal(activity.uncounted, true)
+  assert.equal(typeof activity.title(), 'string')
+
+  const snapshot = activity.observe()
+  const itemsBefore = snapshot.getSnapshot()
+  assert.equal(itemsBefore.length, 0)
+  const unsubscribe = snapshot.subscribe(() => {})
+  await flush()
+  const items = snapshot.getSnapshot()
+  unsubscribe()
+  assert.equal(items.length, 1)
+  assert.equal(items[0].id, 'pressure')
+  assert.equal(items[0].status, 'running')
+  assert.equal(items[0].time, null)
+  assert.equal(items[0].action.kind, 'expand')
+  assert.match(items[0].text, /84\.2%/)
+  assert.match(items[0].text, /约 23 分钟后到危险线/)
+  assert.equal(snapshot.getSnapshot(), items, 'the snapshot keeps one identity until the status changes')
+})
+
+test('critical pressure asks for attention and normal pressure stays inactive', async () => {
+  const render = async (pressure) => {
+    let activity = null
+    const io = fakeContext({
+      services: {
+        sessionPanelActivities: {
+          register(definition) {
+            activity = definition
+            return () => {}
+          },
+        },
+      },
+    })
+    const { exports } = loadClient({ status: { ok: true, pressure, eta: { available: false } } })
+    exports.apply(io.ctx)
+    const snapshot = activity.observe()
+    const unsubscribe = snapshot.subscribe(() => {})
+    await flush()
+    const items = snapshot.getSnapshot()
+    unsubscribe()
+    return items[0]
+  }
+  const critical = await render({ state: 'critical', pct: 93.1, availableCommit: 2 * 1024 ** 3 })
+  assert.equal(critical.status, 'attention')
+  assert.match(critical.text, /内存危险/)
+  const normal = await render({ state: 'normal', pct: 61.5, availableCommit: 22 * 1024 ** 3 })
+  assert.equal(normal.status, 'inactive')
+  assert.match(normal.text, /内存 61\.5%/)
+})
+
+test('the panel glyph and drawer slots render only for the pressure item', async () => {
+  const { exports } = loadClient({
+    status: {
+      ok: true,
+      pressure: { state: 'warning', pct: 82, availableCommit: 8 * 1024 ** 3 },
+      attribution: { groups: [{ name: 'chrome.exe', bytes: 4 * 1024 ** 3, count: 3 }] },
+      advice: { total: 1, items: [{ text: '结束闲置的 Chrome 窗口' }] },
+    },
+  })
+  const io = fakeContext()
+  exports.apply(io.ctx)
+  const icon = io.registrations.find((entry) => entry.definition.name === 'conversation.session.panel.activity.icon')
+  const content = io.registrations.find((entry) => entry.definition.name === 'conversation.session.panel.activity.item.content')
+  assert.ok(icon && content)
+  assert.equal(icon.definition.key, 'dsh-memory-watchdog')
+  assert.equal(content.definition.key, 'dsh-memory-watchdog')
+  assert.equal(content.renderer({ itemId: 'other' }), null)
+
+  const iconElement = icon.renderer({})
+  assert.equal(typeof iconElement.type, 'function')
+  const drawerElement = content.renderer({ itemId: 'pressure' })
+  assert.equal(typeof drawerElement.type, 'function')
+  drawerElement.type({ ...drawerElement.props, t: io.ctx.locale.bind('settings.memory-watchdog') })
+  await flush()
+  const drawer = drawerElement.type({ ...drawerElement.props, t: io.ctx.locale.bind('settings.memory-watchdog') })
+  const text = JSON.stringify(drawer, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  assert.match(text, /提交内存归因/)
+  assert.match(text, /chrome\.exe/)
+  assert.match(text, /3 个进程/)
+  assert.match(text, /首要建议：结束闲置的 Chrome 窗口/)
+})
+
+test('the General Settings row summarises pressure and both switches', async () => {
+  const { exports } = loadClient({
+    status: {
+      ok: true,
+      pressure: { state: 'normal', pct: 61.5, availableCommit: 22 * 1024 ** 3 },
+      autoRestart: { enabled: true },
+      resume: { enabled: false },
+    },
+  })
+  const io = fakeContext()
+  exports.apply(io.ctx)
+  const general = io.registrations.find((entry) => entry.definition.name === 'settings.general.item')
+  assert.ok(general)
+  assert.equal(general.definition.id, 'dsh-memory-watchdog.general')
+  const element = general.renderer({ view: 'page' })
+  assert.equal(typeof element.type, 'function')
+  const props = { ...element.props, t: io.ctx.locale.bind('settings.memory-watchdog') }
+  element.type(props)
+  await flush()
+  const tree = element.type(props)
+  const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  assert.match(text, /内存守护/)
+  assert.match(text, /内存 61\.5% · 可用 22\.0 GiB/)
+  assert.match(text, /自动重启：开 · 崩溃续接：关/)
 })

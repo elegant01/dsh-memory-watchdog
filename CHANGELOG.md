@@ -2,6 +2,15 @@
 
 本文件记录 `dsh-memory-watchdog` 的可见变化。版本号跟着 `package.json` 走。
 
+## 0.14.0
+
+- 新增：会话面板常驻行。利用 DSH 0.3.0 新增的 `sessionPanelActivities` 与 `conversation.session.panel.*` 槽位，在 Session panel 里显示一行实时提交内存（正常 / 预警 / 危险三态）；预警时显示为进行中并出现在 Session island，危险时变为「需要处理」。展开该行给出按程序合并的提交归因（前 4 名，含进程数）与首要建议；状态直接用现有的 2 秒轮询，不新增采集。
+- 新增：`/memory` 人类命令。走宿主 `ctx.commands`，输入框直接触发、不经模型，返回提交使用率与可用量、危险线 ETA、前 3 名程序与第一条建议；旧 profile 没有 commands 服务时命令不注册，其余功能不受影响。
+- 新增：设置 → 通用摘要行（`settings.general.item`）。显示当前内存摘要，以及自动重启 / 崩溃续接两个开关的当前状态；详细设置与操作仍在“设置 → 插件 → DSH Memory Guard”卡片里。
+- 变更：与宿主原生会话恢复避让。0.3.0 起存在实验性的 `sessionAutoResume` 服务（默认未挂载）；检测到它时本插件的续接扫描直接让位（`resume.host-native`），不会对同一批中断会话注入第二条恢复消息；`status.resume` 新增 `hostAutoResume` 字段。
+- 边界：会话面板行与通用设置行依赖 0.3.0 的新槽位声明；旧宿主上这两个注册会保持等待、不渲染任何东西，胶囊、卡片与其他监控不受影响。
+- 变更：插件版本升到 0.14.0；测试 371 项、preflight 842 checks。
+
 ## 0.13.1
 
 - 变更：`engines.dsh` 上限从 `<0.3` 放宽到 `<0.4`，声明与 0.3.0 系列兼容。逐条核对过 0.3.0-rc.1 的升级指南（v0.2.3-alpha.1~4、v0.3.0-alpha.1 全部破坏项）与现行文档：`connection.fetch` 路由、`ctx.sessionController`、`loader/volatile-update`、`plugins.bundle.config` 与 `shell.overlay` 槽位、三个 client inject 包均未变化；被移除的 `dsh-client-ui-rewind`、`ctx.sessionQuery.inspectSession`、`sessionActivities`、`settings.plugins.tab` 本插件都未使用。

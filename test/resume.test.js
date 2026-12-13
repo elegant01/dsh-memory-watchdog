@@ -255,3 +255,30 @@ test('ledger normalization drops junk and keeps known fields', () => {
   assert.deepEqual(ledger.unsupported, { s9: true })
   assert.deepEqual(normalizeResumeLedger(null).sessions, {})
 })
+
+test('the host-native auto-resume service suppresses the watchdog resume', async () => {
+  const controller = fakeController({
+    items: [summary('s1')],
+    tails: { s1: [turnEnd('interrupted', 4)] },
+  })
+  const resume = new ResumeManager({
+    now: () => NOW,
+    controller,
+    logMtime: () => NOW - 1000,
+    persist: async () => {},
+    ctx: { get: (name) => (name === 'sessionAutoResume' ? {} : undefined) },
+  })
+  resume.setEnabled(true)
+  const result = await resume.scan({})
+  assert.equal(result.ok, true)
+  assert.equal(result.code, 'resume.host-native')
+  assert.equal(controller.calls.list, 0, 'the host owns resuming, so the watchdog never lists sessions')
+  assert.equal(controller.prompts.length, 0)
+  assert.equal(resume.state().hostAutoResume, true)
+})
+
+test('resume state reports hostAutoResume false when the service is absent', () => {
+  const controller = fakeController({ items: [], tails: {} })
+  const resume = new ResumeManager({ now: () => NOW, controller, persist: async () => {} })
+  assert.equal(resume.state().hostAutoResume, false)
+})

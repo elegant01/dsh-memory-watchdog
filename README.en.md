@@ -17,6 +17,12 @@ Settings → Plugins → DSH Memory Guard. The setting page always shows the ful
 
 Turning the switch off immediately cancels any pending restart that has not started. Monitoring and warnings continue.
 
+## Session panel and the /memory command
+
+Since DSH 0.3.0 the plugin keeps one live row in the Session panel ("Memory 74.4% · 15.2 GiB available"): a warning turns it into running work on the Session island, and critical pressure asks for attention; expanding the row shows the program-level commit attribution and the first advice item. Settings → General gets one summary row that also shows the current auto-restart and crash-resume switch states.
+
+Typing `/memory` in the composer (it never reaches the model) returns a compact report: commit usage, available amount, ETA to the critical line, the top three programs and the first advice item.
+
 ## Thresholds are configurable (defaults stay documented)
 
 | Setting | Default | Range | Meaning |
