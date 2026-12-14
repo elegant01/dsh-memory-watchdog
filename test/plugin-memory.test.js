@@ -266,3 +266,37 @@ test('pressure backoff pauses sampling windows and schedules one catch-up on rec
     await dir.cleanup()
   }
 })
+
+test('automatic windows are skipped while the host heap is large or commit headroom is thin', async () => {
+  const dir = await makeTempDir()
+  try {
+    const clock = { now: 1_700_000_000_000 }
+    let budget = { heapUsed: 900 * MIB, availableCommit: 32 * 1024 * MIB }
+    const memory = new PluginMemory({
+      dir: dir.dir,
+      config: { pluginMemory: true, pluginSampling: true, pluginSampleMinutes: 15 },
+      now: () => clock.now,
+      ownPackage: 'dsh-memory-watchdog',
+      budgetReader: () => budget,
+    })
+    memory.start()
+
+    const skippedHeap = await memory.sampleNow('schedule')
+    assert.equal(skippedHeap.ok, false)
+    assert.equal(skippedHeap.error, 'budget-deferred-heap')
+    assert.equal(memory.status().sampling.budgetDefers, 1)
+
+    budget = { heapUsed: 128 * MIB, availableCommit: 1024 * MIB }
+    const skippedCommit = await memory.sampleNow('schedule')
+    assert.equal(skippedCommit.ok, false)
+    assert.equal(skippedCommit.error, 'budget-deferred-commit')
+    assert.equal(memory.budgetDefers, 2)
+    assert.equal(memory.status().sampling.lastBudgetDeferAt, clock.now)
+
+    budget = { heapUsed: 128 * MIB, availableCommit: 32 * 1024 * MIB }
+    assert.equal(memory.autoSampleDeferral(), null)
+    await memory.stop()
+  } finally {
+    await dir.cleanup()
+  }
+})

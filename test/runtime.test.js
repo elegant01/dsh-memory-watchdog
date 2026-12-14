@@ -94,7 +94,7 @@ async function harness(options = {}) {
       this.connected = false
     },
     memoryUsage() {
-      return { rss: 128 * 1024 * 1024 }
+      return { rss: 128 * 1024 * 1024, heapUsed: options.heapUsed ?? 256 * MIB }
     },
   }
   const deps = {
@@ -1115,8 +1115,12 @@ test('whole-program kill accepts the already-normalized sample the real probe re
 
 function fakePluginMemory() {
   const pauses = []
+  const state = { pauses, snapshots: 0 }
   return {
     pauses,
+    get snapshots() {
+      return state.snapshots
+    },
     async load() {},
     start() {},
     async stop() {},
@@ -1138,6 +1142,10 @@ function fakePluginMemory() {
     },
     async sampleNow() {
       return { ok: true, window: { at: 1, totalBytes: 0 } }
+    },
+    async takeSnapshot() {
+      state.snapshots += 1
+      return { ok: true, path: 'heap-snapshot-test', bytes: 1024, elapsedMs: 5 }
     },
   }
 }
@@ -1196,6 +1204,62 @@ test('critical pressure pauses plugin sampling and refuses heavy plugin actions'
   await h.feed(60)
   assert.equal(pluginMemory.pauses.at(-1), false)
   assert.equal(h.rt.status().backoff.active, false)
+  await h.cleanup()
+})
+
+test('a full heap snapshot is refused when the live heap is already large', async () => {
+  const pluginMemory = fakePluginMemory()
+  const h = await harness({ pluginMemory, orphanScan: false, heapUsed: 900 * MIB })
+  await primeNormal(h.feed)
+
+  const result = await h.rt.snapshotPlugins()
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'snapshot-too-large')
+  assert.equal(pluginMemory.snapshots, 0, 'takeSnapshot must not run under the cap')
+
+  const guard = h.rt.status().snapshotGuard
+  assert.equal(guard.blocked, true)
+  assert.equal(guard.reason, 'heap-cap')
+  assert.equal(guard.heapUsed, 900 * MIB)
+
+  await settle()
+  assert.ok(h.rt.historyItems(20).some((entry) => entry.kind === 'snapshot-blocked'))
+  await h.cleanup()
+})
+
+test('a full heap snapshot is refused when commit headroom cannot absorb it', async () => {
+  const pluginMemory = fakePluginMemory()
+  // 3 GiB commit limit at 70% leaves 0.9 GiB; a 200 MiB heap is predicted at 12x.
+  const h = await harness({ pluginMemory, orphanScan: false, heapUsed: 200 * MIB })
+  await h.feed(70, { limit: 3 * GIB })
+  await h.feed(70, { limit: 3 * GIB })
+  await h.feed(70, { limit: 3 * GIB })
+
+  const result = await h.rt.snapshotPlugins()
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'snapshot-too-large')
+  assert.equal(pluginMemory.snapshots, 0)
+  const guard = h.rt.status().snapshotGuard
+  assert.equal(guard.blocked, true)
+  assert.equal(guard.reason, 'headroom')
+  assert.equal(guard.needBytes, 200 * MIB * 12)
+  await h.cleanup()
+})
+
+test('an allowed heap snapshot records start and end events', async () => {
+  const pluginMemory = fakePluginMemory()
+  const h = await harness({ pluginMemory, orphanScan: false, heapUsed: 200 * MIB })
+  await primeNormal(h.feed)
+
+  const result = await h.rt.snapshotPlugins()
+  assert.equal(result.ok, true)
+  assert.equal(pluginMemory.snapshots, 1)
+  assert.equal(h.rt.status().snapshotGuard.blocked, false)
+
+  await settle()
+  const kinds = h.rt.historyItems(20).map((entry) => entry.kind)
+  assert.ok(kinds.includes('snapshot-start'))
+  assert.ok(kinds.includes('snapshot-end'))
   await h.cleanup()
 })
 

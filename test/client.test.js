@@ -744,6 +744,74 @@ function findByType(node, name, out = []) {
   return out
 }
 
+test('the snapshot button is disabled with a visible reason when the guard blocks it', async () => {
+  const MIB = 1024 * 1024
+  const status = fullStatus()
+  status.plugins = {
+    enabled: true,
+    inspector: true,
+    sampling: {
+      enabled: true,
+      minutes: 15,
+      windowSeconds: 20,
+      lastSampleAt: 1,
+      nextSampleAt: 2,
+      pressureDefers: 0,
+      budgetDefers: 3,
+      intervalBytes: 32768,
+    },
+    packages: [],
+    totals: {},
+    inventory: { count: 0 },
+    radar: {},
+    reloads: [],
+    ledger: [],
+  }
+  status.snapshotGuard = {
+    blocked: true,
+    reason: 'headroom',
+    heapUsed: 400 * MIB,
+    needBytes: 4800 * MIB,
+    availableCommit: 3000 * MIB,
+    heapCapBytes: 768 * MIB,
+    factor: 12,
+    checkedAt: 1,
+  }
+  const { exports } = loadClient({ status })
+  const io = fakeContext()
+  exports.apply(io.ctx)
+  const element = io.registrations[0].renderer({ view: 'page' })
+  const props = { t: io.ctx.locale.bind('settings.memory-watchdog') }
+  element.type(props)
+  await flush()
+  const tree = element.type(props)
+  const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  assert.match(text, /堆快照已停用：当前堆 400 MiB/)
+  assert.match(text, /预计需要 4\.69 GiB 提交/)
+  assert.match(text, /可用只有 2\.93 GiB/)
+  assert.match(text, /自动采样已跳过 3 次/)
+
+  const buttons = []
+  ;(function walk(node) {
+    if (node === null || node === undefined) return
+    if (Array.isArray(node)) {
+      for (const child of node) walk(child)
+      return
+    }
+    if (typeof node === 'object' && node.type) {
+      if (node.type === 'button') buttons.push(node)
+      walk(node.props?.children)
+    }
+  })(tree)
+  const label = (button) => (Array.isArray(button.props.children) ? button.props.children.join('') : button.props.children)
+  const snapshot = buttons.find((button) => label(button) === '堆快照')
+  const sample = buttons.find((button) => label(button) === '采样一次')
+  assert.ok(snapshot, 'the snapshot button is rendered')
+  assert.equal(snapshot.props.disabled, true, 'the blocked snapshot must not be clickable')
+  assert.ok(sample, 'the sample button is rendered')
+  assert.equal(sample.props.disabled, false, 'manual sampling is not blocked by the snapshot guard')
+})
+
 test('the attribution list merges processes by program and expands to per-pid detail', async () => {
   const { exports, react } = loadClient({ status: fullStatus() })
   const io = fakeContext()

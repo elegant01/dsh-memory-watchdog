@@ -2,6 +2,15 @@
 
 本文件记录 `dsh-memory-watchdog` 的可见变化。版本号跟着 `package.json` 走。
 
+## 0.14.2
+
+- 修复：全量堆快照会把 host 一起撑爆。`v8.writeHeapSnapshot` 是同步的，本机实测对一个 695 MiB 的堆要占用约 8.0 GiB 进程私用内存（约 12 倍）并写出一份 1.4 GiB 的文件；在 GB 级堆的 0.3.0 host 上点一次就足以顶穿提交内存。现在快照前先算账：`heapUsed × 12` 超过当前可用提交、或堆本身超过 768 MiB，直接拒绝（HTTP 409 `snapshot-too-large`），面板按钮置灰并显示原因，不再让看门狗成为宕机原因。
+- 变更：堆采样间隔从 4096 字节放宽到 32768 字节（V8 默认值），窗口 profile 体量降为约 1/8；自动采样窗口在堆超过 768 MiB 或可用提交不足 8 GiB 时直接跳过并计入 `sampling.budgetDefers`，恢复后照常。手动「采样一次」不受这条闸门限制（它比快照轻得多），压力危险时的既有退让不变。
+- 新增：快照审计事件。每次快照在 `events.json` 留下 `snapshot-start` / `snapshot-end`（含字节数与耗时），被拒绝时留下 `snapshot-blocked`（含当时堆、预计占用与可用提交），事后能查「谁在什么时候点了快照、当时堆多大」。
+- 变更：`status` 新增 `snapshotGuard`（`blocked` / `reason` / `heapUsed` / `availableCommit` / `needBytes` / `heapCapBytes` / `factor`）；`plugins.sampling` 新增 `budgetDefers` / `lastBudgetDeferAt` / `intervalBytes`。
+- 边界：闸门依据**当前进程的 heapUsed 与最近 60 秒内的提交样本**；样本过期时只按堆上限判断，不猜余量。被拒绝只是拒绝，不会自动重启，也不修改任何设置。
+- 变更：插件版本升到 0.14.2；测试 377 项、preflight 842 checks。
+
 ## 0.14.1
 
 - 变更：插件卡片「崩溃后自动续接」一节在 `status.resume.hostAutoResume === true` 时显示一行说明：宿主原生会话恢复（`sessionAutoResume`）已接管，本插件的续接自动让位；此时手动「检查一次」返回并显示「宿主原生会话恢复已接管，本次跳过了插件扫描」，不再误报「0 个候选」。
