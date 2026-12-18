@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { GuardRuntime } from '../lib/runtime.js'
 import { normalizeAttribution } from '../lib/attribution.js'
 import { ATTRIBUTION_MAX_AGE_MS, COOLDOWN_MS, RESUME_SCAN_DELAYS_MS, STALE_AFTER_MS, STALE_NOTICE_DELAY_MS } from '../lib/constants.js'
+import { GENTLE_SETTLE_MS } from '../lib/auto-actions.js'
 import { driveToCritical, driveToWarning, makeClock, makeTempDir, primeNormal, sample, settle, GIB } from './helpers.js'
 
 const MIB = 1024 * 1024
@@ -66,6 +67,9 @@ async function harness(options = {}) {
   const handoff = fakeHandoff(options.handoff)
   const collector = fakeCollector()
   const rawConfig = { autoRestart: options.autoRestart ?? true }
+  // P3 graded remediation is on in production but off in the legacy harness so
+  // these restart-flow assertions keep testing the two-stage handoff directly.
+  rawConfig.gradedRemediation = options.gradedRemediation ?? false
   rawConfig.orphanScan = options.orphanScan ?? false
   if (options.restartGatePct !== undefined) rawConfig.restartGatePct = options.restartGatePct
   if (options.resumeAfterCrash !== undefined) rawConfig.resumeAfterCrash = options.resumeAfterCrash
@@ -157,6 +161,14 @@ async function harness(options = {}) {
   if (options.heapWatch !== undefined) deps.heapWatch = options.heapWatch
   if (options.crashpadProbe !== undefined) deps.crashpadProbe = options.crashpadProbe
   if (options.rendererHeap !== undefined) deps.rendererHeap = options.rendererHeap
+  if (options.forceGc !== undefined) deps.forceGc = options.forceGc
+  if (options.pluginManager !== undefined) deps.pluginManager = options.pluginManager
+  // P0 capture performs real disk I/O; legacy restart-flow tests stay
+  // deterministic with a stub. The P0 test opts into the real implementation.
+  deps.preRestart = options.preRestart ?? {
+    capture: async () => ({ ok: true, directory: 'pre-restart/stub' }),
+    list: () => [],
+  }
   if (options.runJson !== undefined) deps.runJson = options.runJson
   if (options.pluginMemory !== undefined) deps.pluginMemory = options.pluginMemory
   if (options.orphanProbe !== undefined) deps.orphanProbe = options.orphanProbe
@@ -1462,5 +1474,43 @@ test('the program growth watch defaults on and clears its state when turned off'
   assert.equal(status.groupWatch.alerts.length, 0)
   assert.equal(status.config.groupWatch, false)
   assert.ok(h.rt.notices.some((notice) => notice.code === 'settings.groupWatch' && notice.params.enabled === false))
+  await h.cleanup()
+})
+
+test('graded remediation forces GC, waits, and skips the restart when commit recovers', async () => {
+  const h = await harness({
+    gradedRemediation: true,
+    forceGc: async () => ({ ok: true, reclaimedBytes: 0 }),
+    preRestart: { capture: async () => ({ ok: true, directory: 'pre-restart/stub' }), list: () => [] },
+  })
+  const kinds = []
+  const original = h.rt.noteEvent.bind(h.rt)
+  h.rt.noteEvent = (kind, extra) => {
+    kinds.push(kind)
+    return original(kind, extra)
+  }
+  await driveToCritical(h.feed)
+  assert.equal(h.rt.machine.state, 'critical')
+  assert.ok(kinds.includes('graded.gc'), 'the gentle chain forces GC first')
+  assert.ok(kinds.includes('graded.cache-cleanup'), 'known caches are cleared')
+  assert.ok(kinds.includes('graded.waiting'), 'the chain waits before deciding')
+
+  // Commit recovers below the warning threshold before the settle timer fires.
+  await h.feed(70)
+  const settleTimer = h.timeoutRecords.find((record) => record.ms === GENTLE_SETTLE_MS)
+  assert.ok(settleTimer, 'a settle timer is scheduled for two sample periods')
+  settleTimer.fn()
+  await settle()
+  await settle()
+
+  assert.equal(h.rt.gentleAction.resolved, true)
+  assert.equal(h.rt.gentleAction.recovered, true)
+  assert.equal(h.rt.gentleAction.escalated, false)
+  assert.ok(kinds.includes('graded.recovered'), 'recovery is recorded, not a restart')
+  assert.equal(h.handoff.calls.length, 0, 'no restart handoff when commit recovered')
+
+  const stats = h.rt.actionStats.status()
+  assert.equal(stats.count, 1)
+  assert.equal(stats.records[0].escalated, false)
   await h.cleanup()
 })

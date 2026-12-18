@@ -93,6 +93,24 @@ async function flush() {
   for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve))
 }
 
+// The settings section wraps the guard card: renderer(ownerProps) returns a
+// GuardSettingsSection element whose tree carries the GuardCard element. Warm it
+// up (mount effect fetches status), then return the GuardCard render callable.
+async function openGuardCard(io, status) {
+  const section = io.registrations.find((entry) => entry.definition.name === 'settings.section')
+  const t = io.ctx.locale.bind('settings.memory-watchdog')
+  const page = section.renderer({ t })
+  const tree = page.type(page.props)
+  const cardElement = tree.props.children.find(
+    (child) => child && typeof child.type === 'function' && child.type.name === 'GuardCard',
+  )
+  assert.ok(cardElement, 'the settings section must render the guard card')
+  const props = { ...cardElement.props, t }
+  cardElement.type(props)
+  await flush()
+  return { element: cardElement, props }
+}
+
 function fakeContext(options = {}) {
   const locales = []
   const injections = []
@@ -186,21 +204,20 @@ test('apply registers locale copy and both UI slots', () => {
   assert.match(en.enabledOff, /off/)
   assert.match(zh.enabledOff, /已关闭/)
   assert.deepEqual(io.injections, [
-    'plugins.bundle.config',
+    'settings.section',
     'shell.overlay',
     'conversation.session.panel.activity.icon',
     'conversation.session.panel.activity.item.content',
-    'settings.general.item',
   ])
   assert.deepEqual(io.serviceInjections.map((names) => Array.from(names)), [['sessionPanelActivities']])
-  assert.equal(io.registrations.length, 5)
+  assert.equal(io.registrations.length, 4)
 
-  const [card, overlay] = io.registrations
-  assert.equal(card.definition.name, 'plugins.bundle.config')
-  assert.equal(card.definition.key, 'dsh-memory-watchdog')
-  assert.equal(card.definition.locale, 'settings.memory-watchdog')
-  assert.equal(typeof card.definition.inject, 'function')
-  const injected = card.definition.inject()
+  const [section, overlay] = io.registrations
+  assert.equal(section.definition.name, 'settings.section')
+  assert.equal(section.definition.id, 'dsh-memory-watchdog')
+  assert.equal(section.definition.locale, 'settings.memory-watchdog')
+  assert.equal(typeof section.definition.inject, 'function')
+  const injected = section.definition.inject()
   assert.equal(typeof injected.t, 'function')
 
   assert.equal(overlay.definition.name, 'shell.overlay')
@@ -221,14 +238,14 @@ test('dotted locale keys resolve through the flat host dictionary', () => {
   assert.equal(t('toast.action.canceled.recovered', { reason: 'x' }), '内存压力恢复，已取消待执行重启。')
 })
 
-test('the config slot hides the summary and renders the guard card on the page', () => {
+test('the settings section renders the intro and the guard card', () => {
   const { exports } = loadClient()
   const io = fakeContext()
   exports.apply(io.ctx)
   const { renderer, definition } = io.registrations[0]
+  const t = io.ctx.locale.bind(definition.locale)
 
-  assert.equal(renderer({ view: 'summary' }), null)
-  const page = renderer({ view: 'page' })
+  const page = renderer({})
   assert.equal(typeof page.type, 'function')
   assert.equal(typeof page.props.t, 'function')
 
@@ -236,14 +253,23 @@ test('the config slot hides the summary and renders the guard card on the page',
   assert.equal(tree.type, 'div')
   const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
   assert.match(text, /DSH 内存守护/)
-  assert.match(text, /正在读取状态/)
+  assert.match(text, /提交内存监控、泄漏嫌疑评分/)
 
-  const disclosureElement = tree.props.children.find(
+  // GuardCard wrapper hides its own title; the settings section provides the header.
+  const cardElement = tree.props.children.find(
+    (child) => child && typeof child.type === 'function' && child.type.name === 'GuardCard',
+  )
+  assert.ok(cardElement, 'the settings section must render the guard card')
+  assert.equal(cardElement.props.hideTitle, true)
+  const cardTree = cardElement.type(cardElement.props)
+  const cardText = JSON.stringify(cardTree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  assert.match(cardText, /正在读取状态/)
+  const disclosureElement = cardTree.props.children.find(
     (child) => child && typeof child.type === 'function' && child.type.name === 'Disclosure',
   )
   assert.ok(disclosureElement, 'the permanent disclosure must render even before status loads')
-  const disclosure = disclosureElement.type(disclosureElement.props)
-  const disclosureText = JSON.stringify(disclosure, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  const disclosureTree = disclosureElement.type({ ...disclosureElement.props, t })
+  const disclosureText = JSON.stringify(disclosureTree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
   assert.match(disclosureText, /开启前请确认/)
   assert.match(disclosureText, /未发送的草稿/)
   assert.match(disclosureText, /原生退出确认框/)
@@ -251,6 +277,7 @@ test('the config slot hides the summary and renders the guard card on the page',
   assert.match(disclosureText, /30 分钟内最多重启一次/)
   assert.match(disclosureText, /只有 DSH 进程树占到提交内存的 20%/)
   assert.match(disclosureText, /崩溃续接默认关闭/)
+  assert.doesNotMatch(cardText, /"DSH 内存守护"/, 'the card must not repeat its own title inside the settings tab')
 })
 
 test('the overlay slot renders the guard pill overlay', () => {
@@ -705,12 +732,11 @@ test('the guard card renders the attribution, pagefile, crash, history and resum
   const { exports } = loadClient({ status: fullStatus() })
   const io = fakeContext()
   exports.apply(io.ctx)
-  const { renderer } = io.registrations[0]
-
-  const element = renderer({ view: 'page' })
-  const props = { t: io.ctx.locale.bind('settings.memory-watchdog') }
-  element.type(props)
-  await flush()
+  const section = io.registrations.find((entry) => entry.definition.name === 'settings.section')
+  const sectionTree = section.renderer({ t: io.ctx.locale.bind('settings.memory-watchdog') }).type({ t: io.ctx.locale.bind('settings.memory-watchdog') })
+  const sectionText = JSON.stringify(sectionTree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  assert.match(sectionText, /https:\/\/github\.com\/elegant01\/dsh-memory-watchdog/)
+  const { element, props } = await openGuardCard(io)
   const tree = element.type(props)
   const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
   assert.match(text, /提交内存归因/)
@@ -729,7 +755,6 @@ test('the guard card renders the attribution, pagefile, crash, history and resum
   assert.match(text, /内核池覆盖了剩余部分的大头/)
   assert.match(text, /下载事故报告（Markdown）/)
   assert.match(text, /提交里有 18\.00 GiB（40\.9%）没有落到进程头上/)
-  assert.match(text, /https:\/\/github\.com\/elegant01\/dsh-memory-watchdog/)
   assert.match(text, /分页文件与提交上限看起来正常/)
   assert.match(text, /健康评分/)
   assert.match(text, /主要扣分项/)
@@ -807,10 +832,7 @@ test('the snapshot button is disabled with a visible reason when the guard block
   const { exports } = loadClient({ status })
   const io = fakeContext()
   exports.apply(io.ctx)
-  const element = io.registrations[0].renderer({ view: 'page' })
-  const props = { t: io.ctx.locale.bind('settings.memory-watchdog') }
-  element.type(props)
-  await flush()
+  const { element, props } = await openGuardCard(io)
   const tree = element.type(props)
   const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
   assert.match(text, /堆快照已停用：当前堆 400 MiB/)
@@ -843,10 +865,7 @@ test('the attribution list merges processes by program and expands to per-pid de
   const { exports, react } = loadClient({ status: fullStatus() })
   const io = fakeContext()
   exports.apply(io.ctx)
-  const element = io.registrations[0].renderer({ view: 'page' })
-  const props = { t: io.ctx.locale.bind('settings.memory-watchdog') }
-  element.type(props)
-  await flush()
+  const { element, props } = await openGuardCard(io)
 
   const groups = findByType(element.type(props), 'AttributionGroups')
   assert.equal(groups.length, 1, 'the guard card renders one grouped attribution list')
@@ -905,9 +924,7 @@ test('the card stays read-only: no button posts a restart or a config change', a
   const { exports, fetchCalls } = loadClient({ status: fullStatus() })
   const io = fakeContext()
   exports.apply(io.ctx)
-  const element = io.registrations[0].renderer({ view: 'page' })
-  element.type({ t: io.ctx.locale.bind('settings.memory-watchdog') })
-  await flush()
+  const { element, props } = await openGuardCard(io)
   const paths = fetchCalls.map((call) => call.url)
   // The renderer heap report is the one outbound post the card makes on mount:
   // it sends a number the host cannot read for itself, and it changes nothing.
@@ -947,10 +964,7 @@ test('third-party pids get an end button while DSH pids never do', async () => {
   const { exports, react } = loadClient({ status: fullStatus() })
   const io = fakeContext()
   exports.apply(io.ctx)
-  const element = io.registrations[0].renderer({ view: 'page' })
-  const props = { t: io.ctx.locale.bind('settings.memory-watchdog') }
-  element.type(props)
-  await flush()
+  const { element, props } = await openGuardCard(io)
 
   const groups = findByType(element.type(props), 'AttributionGroups')
   const countOf = (text, needle) => text.split(needle).length - 1;
@@ -1079,7 +1093,7 @@ test('the panel glyph and drawer slots render only for the pressure item', async
   assert.match(text, /首要建议：结束闲置的 Chrome 窗口/)
 })
 
-test('the General Settings row summarises pressure and both switches', async () => {
+test('the legacy General Settings row is gone from the registrations', async () => {
   const { exports } = loadClient({
     status: {
       ok: true,
@@ -1090,19 +1104,10 @@ test('the General Settings row summarises pressure and both switches', async () 
   })
   const io = fakeContext()
   exports.apply(io.ctx)
-  const general = io.registrations.find((entry) => entry.definition.name === 'settings.general.item')
-  assert.ok(general)
-  assert.equal(general.definition.id, 'dsh-memory-watchdog.general')
-  const element = general.renderer({ view: 'page' })
-  assert.equal(typeof element.type, 'function')
-  const props = { ...element.props, t: io.ctx.locale.bind('settings.memory-watchdog') }
-  element.type(props)
-  await flush()
-  const tree = element.type(props)
-  const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
-  assert.match(text, /内存守护/)
-  assert.match(text, /内存 61\.5% · 可用 22\.0 GiB/)
-  assert.match(text, /自动重启：开 · 崩溃续接：关/)
+  // The full settings section replaced the legacy settings.general.item row;
+  // keep the negative assertion so nobody reintroduces a second entry point.
+  assert.equal(io.registrations.find((entry) => entry.definition.name === 'settings.general.item'), undefined)
+  assert.equal(io.registrations.find((entry) => entry.definition.name === 'settings.section').definition.id, 'dsh-memory-watchdog')
 })
 
 test('the card tells the reader when the host-native auto-resume owns resuming', async () => {
@@ -1113,13 +1118,81 @@ test('the card tells the reader when the host-native auto-resume owns resuming',
   const { exports } = loadClient({ status })
   const io = fakeContext()
   exports.apply(io.ctx)
-  const card = io.registrations.find((entry) => entry.definition.name === 'plugins.bundle.config')
-  const element = card.renderer({ view: 'page' })
-  const props = { ...element.props, t: io.ctx.locale.bind('settings.memory-watchdog') }
-  element.type(props)
-  await flush()
+  const { element, props } = await openGuardCard(io)
   const tree = element.type(props)
   const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
   assert.match(text, /宿主已启用原生会话恢复/)
   assert.match(text, /不会重复注入/)
+})
+
+test('the P0–P4 panels render forecast, suspects, packages, actions and renderer samples', async () => {
+  const MIB = 1024 * 1024
+  const now = Date.now()
+  const status = {
+    ...fullStatus(),
+    projection: { available: true, reason: null, minutesToCritical: 37, slopePctPerHour: 5, latestPct: 75, targetPct: 90 },
+    leakSuspects: {
+      available: true,
+      items: [
+        { key: 'alpha', name: 'Alpha', score: 72, dominantSignal: 'retention', evidence: { retentionRatio: 0.9, attributedExternalMbPerHour: 12, loopP99Ms: 120 } },
+      ],
+    },
+    preRestart: {
+      available: true,
+      packages: [{ id: '20240101-000000-000', at: now - 1000, files: ['diagnostics.json', 'process-tree.json'] }],
+    },
+    autoActions: {
+      available: true,
+      count: 3,
+      escalations: 1,
+      averageDropPct: 8.5,
+      records: [{ at: now - 2000, type: 'gentle-gc', dropPct: 12, escalated: false }],
+    },
+    rendererSamples: { available: true, plugins: [{ name: 'editor', usedBytes: 40 * MIB, source: 'client-reported', estimated: false }] },
+    trend: {
+      buckets: [
+        { at: now - 2 * 3600 * 1000, avg: 60, n: 10, sum: 600 },
+        { at: now - 1 * 3600 * 1000, avg: 70, n: 10, sum: 700 },
+        { at: now - 30 * 60 * 1000, avg: 82, n: 10, sum: 820 },
+      ],
+      daily: [],
+    },
+  }
+  const { exports } = loadClient({ status })
+  const io = fakeContext()
+  exports.apply(io.ctx)
+  const { element, props } = await openGuardCard(io)
+  const tree = element.type(props)
+  const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  assert.match(text, /预计约 37 分钟后进入危险线/)
+  assert.match(text, /Alpha/)
+  assert.match(text, /72/)
+  assert.match(text, /20240101-000000-000|diagnostics\.json/)
+  assert.match(text, /gentle|温和|GC/i)
+  assert.match(text, /editor/)
+  assert.match(text, /client-reported|上报/)
+})
+
+test('P0 tab layout hides other tabs and settings entry opens the watchdog bundle', async () => {
+  const { exports } = loadClient({ status: fullStatus() })
+  const io = fakeContext()
+  io.ctx.reflect = { get: (name) => (name === 'pluginNavigation' ? { openBundle: (pkg) => { (io.ctx.__opened ||= []).push(pkg) } } : undefined) }
+  exports.apply(io.ctx)
+
+  const { element, props } = await openGuardCard(io)
+  const tree = element.type(props)
+  const text = JSON.stringify(tree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  for (const label of ['概览', '内存', '诊断', '洞察']) assert.match(text, new RegExp(label))
+  assert.match(text, /"aria-selected":true/)
+  assert.equal((text.match(/"hidden":true/g) || []).length > 0, true)
+
+  // The settings section header keeps the GitHub link; the legacy "open panel" row is gone.
+  const section = io.registrations.find((entry) => entry.definition.name === 'settings.section')
+  const t = io.ctx.locale.bind('settings.memory-watchdog')
+  const page = section.renderer({ t })
+  const sectionTree = page.type(page.props)
+  const flat = JSON.stringify(sectionTree, (key, value) => (typeof value === 'function' ? String(value.name) : value))
+  assert.doesNotMatch(flat, /打开内存守护面板/, 'the legacy settings.general.item entry must stay retired')
+  assert.match(flat, /https:\/\/github\.com\/elegant01\/dsh-memory-watchdog/)
+  assert.equal(typeof io.ctx.reflect.get('pluginNavigation').openBundle, 'function')
 })
