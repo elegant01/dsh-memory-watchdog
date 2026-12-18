@@ -268,6 +268,33 @@ test('the overlay slot renders the guard pill overlay', () => {
   assert.equal(tree.type.name, 'ToastStack')
 })
 
+test('each overlay toast carries its own close button', async () => {
+  const { exports, react } = loadClient()
+  const io = fakeContext()
+  exports.apply(io.ctx)
+  const t = io.ctx.locale.bind('settings.memory-watchdog')
+  const { renderer } = io.registrations[1]
+  const overlay = renderer({ view: 'page' })
+  const wrapper = overlay.type(overlay.props)
+  const ToastStack = wrapper.type
+
+  react.setHooks([
+    [{ key: '1-1-pressure.critical', text: '提交内存进入危险区间：95.0%。', severity: 'critical' }],
+    0,
+  ])
+  const tree = ToastStack({ t })
+  const row = tree.props.children.flat(Infinity)[0]
+  assert.equal(row.props.style.pointerEvents, 'auto')
+  const button = row.props.children.find((child) => child && child.type === 'button')
+  assert.ok(button, 'every toast must have its own close button')
+  assert.equal(button.props.type, 'button')
+  assert.equal(button.props['aria-label'], '关闭')
+  assert.equal(button.props.title, '关闭')
+  assert.deepEqual(button.props.children, ['×'])
+  assert.equal(typeof button.props.onClick, 'function')
+  button.props.onClick()
+})
+
 test('the pill is clickable and opens the summary popover', async () => {
   const { exports, react } = loadClient({ status: fullStatus() })
   const io = fakeContext()

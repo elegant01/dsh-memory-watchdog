@@ -2,6 +2,14 @@
 
 本文件记录 `dsh-memory-watchdog` 的可见变化。版本号跟着 `package.json` 走。
 
+## 0.14.3
+
+- 修复（issue #1）：自动重启交接双开竞态会把 DSH 卡在「主进程已被 freeze、helper 却被 abort 杀掉」的永久挂起态。`evaluate()` 现在自带互斥（`onSample` 与 `tick` 共用），`performHandoff()` 入口检查并立即占位 `handoffActive`；`HandoffManager` 拒绝在已有交接进行中时再次 `prepare()`，中止时先查 `frozen.json`（含 3 秒等待后的复查），已 freeze 就不再 kill。
+- 修复（issue #1）：`go.json` 与 `abort.json` 并存时按落盘时间裁决（`readHandoffGate`），abort 更晚则按撤销处理；helper 在 freeze 前重新裁决一次，避免 go 先行落盘后又被 abort 的交接继续 freeze 主进程。
+- 边界：按文件时间戳比较 go/abort，时间戳缺失时一律按 abort 处理（fail closed）；交接一旦 freeze 主进程仍由同一个 helper 走完 terminate → relaunch，不再有第二个交接介入。
+- 新增：右下角通知气泡每条都带自己的「×」关闭按钮（红/黄/普通气泡都一样），点掉即消失并清掉对应的 8 秒自动收起计时器。
+- 变更：插件版本升到 0.14.3；测试 385 项、preflight 842 checks。
+
 ## 0.14.2
 
 - 修复：全量堆快照会把 host 一起撑爆。`v8.writeHeapSnapshot` 是同步的，本机实测对一个 695 MiB 的堆要占用约 8.0 GiB 进程私用内存（约 12 倍）并写出一份 1.4 GiB 的文件；在 GB 级堆的 0.3.0 host 上点一次就足以顶穿提交内存。现在快照前先算账：`heapUsed × 12` 超过当前可用提交、或堆本身超过 768 MiB，直接拒绝（HTTP 409 `snapshot-too-large`），面板按钮置灰并显示原因，不再让看门狗成为宕机原因。

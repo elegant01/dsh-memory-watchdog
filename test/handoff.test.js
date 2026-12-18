@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { HandoffManager, validateInspect } from '../lib/handoff.js'
+import { HandoffManager, readHandoffGate, validateInspect } from '../lib/handoff.js'
 import { makeTempDir, settle } from './helpers.js'
 
 const HOST_PID = 100
@@ -143,6 +143,98 @@ test('prepare writes a complete request, cleans old handoffs and spawns the help
 
   const entries = await readFile(join(temp.dir, 'handoff', 'old-run', 'request.json'), 'utf8').catch(() => null)
   assert.equal(entries, null)
+  await temp.cleanup()
+})
+
+test('prepare rejects a second attempt while one handoff is active', async () => {
+  const temp = await makeTempDir()
+  const { manager, spawnCalls } = makeManager(temp)
+  const first = await manager.prepare()
+  assert.equal(first.ok, true)
+  assert.equal(manager.active, true)
+
+  const second = await manager.prepare()
+  assert.equal(second.ok, false)
+  assert.match(second.reason, /already in progress/)
+  assert.equal(spawnCalls.length, 1)
+
+  manager.child.exitCode = 0
+  await manager.abort('finished')
+  assert.equal(manager.active, false)
+  const third = await manager.prepare()
+  assert.equal(third.ok, true)
+  assert.equal(spawnCalls.length, 2)
+  await temp.cleanup()
+})
+
+test('concurrent prepare calls are rejected while the first is still inspecting', async () => {
+  const temp = await makeTempDir()
+  const { manager, spawnCalls } = makeManager(temp)
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  manager.runJson = async () => {
+    await gate
+    return { ok: true, value: inspectValue() }
+  }
+  const first = manager.prepare()
+  await settle()
+  const second = await manager.prepare()
+  assert.equal(second.ok, false)
+  assert.match(second.reason, /already in progress/)
+  release()
+  assert.equal((await first).ok, true)
+  assert.equal(spawnCalls.length, 1)
+  await temp.cleanup()
+})
+
+test('abort never kills a helper that already froze the Electron main process', async () => {
+  const temp = await makeTempDir()
+  const { manager } = makeManager(temp)
+  manager.handoffDir = temp.dir
+  manager.child = fakeChild()
+  manager.active = true
+  await writeFile(join(temp.dir, 'frozen.json'), JSON.stringify({ ok: true }))
+
+  await manager.abort('late abort')
+  assert.equal(manager.child.killed, false)
+  assert.equal(manager.active, false)
+  await assert.rejects(readFile(join(temp.dir, 'abort.json'), 'utf8'), { code: 'ENOENT' })
+  await temp.cleanup()
+})
+
+test('abort skips the kill when the helper freezes during the wait', async () => {
+  const temp = await makeTempDir()
+  const { manager } = makeManager(temp)
+  manager.handoffDir = temp.dir
+  manager.child = fakeChild()
+  manager.waitForChildExit = async () => {
+    await writeFile(join(temp.dir, 'frozen.json'), JSON.stringify({ ok: true }))
+    return false
+  }
+
+  await manager.abort('late abort')
+  assert.equal(manager.child.killed, false)
+  assert.equal(manager.active, false)
+  await temp.cleanup()
+})
+
+test('readHandoffGate lets a later abort override an earlier go', async () => {
+  const temp = await makeTempDir()
+  assert.equal(await readHandoffGate(temp.dir), null)
+
+  await writeFile(join(temp.dir, 'go.json'), JSON.stringify({ at: 200 }))
+  assert.equal((await readHandoffGate(temp.dir)).status, 'go')
+
+  await writeFile(join(temp.dir, 'abort.json'), JSON.stringify({ at: 100, reason: 'stale' }))
+  assert.equal((await readHandoffGate(temp.dir)).status, 'go', 'an abort older than go does not cancel it')
+
+  await writeFile(join(temp.dir, 'abort.json'), JSON.stringify({ at: 300, reason: 'later' }))
+  const gate = await readHandoffGate(temp.dir)
+  assert.equal(gate.status, 'aborted')
+  assert.equal(gate.value.reason, 'later')
+
+  await rm(join(temp.dir, 'go.json'))
+  assert.equal((await readHandoffGate(temp.dir)).status, 'aborted')
   await temp.cleanup()
 })
 

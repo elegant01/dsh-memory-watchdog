@@ -254,6 +254,65 @@ test('critical waits for three idle checks and a grace period, then hands off', 
   await h.cleanup()
 })
 
+test('a second performHandoff entry is ignored while one is in flight', async () => {
+  const h = await harness()
+  let prepareCalls = 0
+  let release
+  h.handoff.prepare = async () => {
+    prepareCalls += 1
+    await new Promise((resolve) => { release = resolve })
+    return { ok: false, reason: 'test stop' }
+  }
+
+  const first = h.rt.performHandoff(null)
+  for (let i = 0; i < 10 && prepareCalls === 0; i += 1) await settle()
+  assert.equal(prepareCalls, 1)
+
+  const second = h.rt.performHandoff(null)
+  await settle()
+  assert.equal(prepareCalls, 1)
+  assert.equal(h.rt.notices.filter((notice) => notice.code === 'restart.attempt').length, 1)
+
+  release()
+  await Promise.all([first, second])
+  assert.equal(h.rt.handoffActive, false)
+  await h.cleanup()
+})
+
+test('a sample arriving during an in-flight evaluation does not start a second handoff', async () => {
+  const h = await harness()
+  await driveToCritical(h.feed)
+  assert.equal(h.rt.machine.state, 'critical')
+  h.rt.pending.phase = 'confirming'
+  h.rt.pending.graceUntil = 0
+  h.rt.pending.lastCheckAt = 0
+
+  let activityCalls = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  h.rt.deps.activity = async () => {
+    activityCalls += 1
+    await gate
+    return { idle: true, checkedAt: h.clock.now }
+  }
+
+  h.clock.advance(1000)
+  h.rt.onSample(sample(96, h.clock.now))
+  for (let i = 0; i < 10 && activityCalls === 0; i += 1) await settle()
+  assert.equal(activityCalls, 1)
+
+  // 原竞态：下一秒 tick / 下一条样本会在那条 await 期间再进一次 evaluate，各发起一次 performHandoff。
+  h.clock.advance(1000)
+  await h.rt.tick()
+  assert.equal(activityCalls, 1)
+
+  release()
+  for (let i = 0; i < 100 && !h.rt.handoffStarted; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(h.handoff.calls.filter((call) => call.type === 'prepare').length, 1)
+  assert.equal(h.rt.handoffStarted, true)
+  await h.cleanup()
+})
+
 test('busy activity holds the pending restart and reminds after five minutes', async () => {
   const h = await harness()
   h.activity.current = { idle: false, reason: 'agent-running' }
